@@ -398,3 +398,50 @@ def test_unpicklable_worker_exceptions_are_flattened(monkeypatch):
     monkeypatch.setattr(extract_mod, "extract_graph", clean)
     with pytest.raises(ValueError, match="plain and picklable"):
         server._extract_job("o/m", "main", None)
+
+
+def test_worker_flattens_a_wrapped_hub_429_for_the_parent(monkeypatch):
+    """transformers wraps the 429 in an OSError and pickling drops __cause__:
+    the worker must re-raise with the 429 wording (and wait) on top, or the
+    parent sees a generic failure and answers 422 instead of 503."""
+    import pickle
+
+    def wrapped_429(*a, **k):
+        try:
+            raise server.HubRateLimited(
+                "429 Too Many Requests: the Hub is rate-limiting HEAD https://huggingface.co/o/r/resolve/main/config.json; retry after 281 seconds"
+            )
+        except server.HubRateLimited as inner:
+            raise OSError("We couldn't connect to 'https://huggingface.co' to load the files") from inner
+
+    monkeypatch.setattr("modelmap.extract.extract_graph", wrapped_429)
+    with pytest.raises(server.HubRateLimited) as ei:
+        server._extract_job("o/r", "main", None)
+    back = pickle.loads(pickle.dumps(ei.value))  # the boundary it has to cross
+    assert "429" in str(back) and "retry after 281" in str(back)
+    assert server.hub_rate_limit(back) == 281
+
+
+def test_fail_fast_hub_429_maps_to_503_with_its_wait(monkeypatch, tmp_path):
+    """The hook's own error, as a worker raises it, becomes the 503 the canary
+    and the UI already understand — in milliseconds, not after MODELMAP_TIMEOUT."""
+    monkeypatch.setenv("MODELMAP_CACHE", str(tmp_path))
+
+    def limited(model_id, revision, token, allow_local=False, trust_remote_code=False):
+        raise server.HubRateLimited(
+            "429 Too Many Requests: the Hub is rate-limiting HEAD https://huggingface.co/o/r/resolve/main/config.json; retry after 281 seconds"
+        )
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+    monkeypatch.setattr(server, "_extract_job", limited)
+    monkeypatch.setattr(server, "_get_pool", lambda: pool)
+    monkeypatch.setattr(server, "_reset_pool", lambda: None)
+    monkeypatch.setattr(server, "_limiter", server.RateLimiter(per_min=600, burst=100))
+    server._inflight.clear()
+    with TestClient(server.app) as c:
+        t0 = time.time()
+        r = c.get("/api/summary/o/r")
+    assert r.status_code == 503 and r.headers["retry-after"] == "281"
+    assert "rate-limiting" in r.json()["detail"] and "281 s" in r.json()["detail"]
+    assert time.time() - t0 < 5
+    pool.shutdown(wait=False)

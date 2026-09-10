@@ -94,3 +94,136 @@ def test_auth_error_by_message():
     assert not is_auth_error(OSError("404 Repository Not Found"))
     assert not is_auth_error(ValueError("model type `breeze` is unknown"))
     assert not is_auth_error(None)
+
+
+# ------------------------------------------------------------ Hub 429 fail-fast
+
+
+def _hub_saying_429(retry_after: str | None = "281", ratelimit: str | None = None):
+    """A canned Hub: every request is a 429 with the given headers."""
+    import httpx
+
+    def handler(request):
+        headers = {}
+        if retry_after is not None:
+            headers["Retry-After"] = retry_after
+        if ratelimit is not None:
+            headers["ratelimit"] = ratelimit
+        return httpx.Response(429, headers=headers, json={"error": "you have reached your 'api' rate limit"})
+
+    return httpx.MockTransport(handler)
+
+
+def _client_over(transport):
+    from modelmap import hubio
+
+    client = hubio._hub_client()
+    client._transport = transport  # the production client, a canned Hub behind it
+    return client
+
+
+def test_retry_after_seconds_reads_both_header_styles():
+    from modelmap.hubio import retry_after_seconds
+
+    assert retry_after_seconds({"Retry-After": "90"}) == 90
+    assert retry_after_seconds({"retry-after": " 7 "}) == 7
+    # IETF ratelimit header: the window resets in 55 s
+    assert retry_after_seconds({"ratelimit": '"api";r=0;t=55'}) == 55
+    # an HTTP-date Retry-After is not parsed; nothing usable → unknown
+    assert retry_after_seconds({"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}) is None
+    assert retry_after_seconds({}) is None
+
+
+def test_rate_limit_detection_walks_the_cause_chain():
+    from modelmap.hubio import HubRateLimited, hub_rate_limit, is_rate_limited
+
+    try:
+        try:
+            raise HubRateLimited("429 Too Many Requests: the Hub is rate-limiting HEAD x; retry after 281 seconds")
+        except HubRateLimited as inner:
+            raise OSError("We couldn't connect to 'https://huggingface.co'") from inner
+    except OSError as e:
+        assert is_rate_limited(e) and hub_rate_limit(e) == 281
+    assert not is_rate_limited(OSError("404 Repository Not Found"))
+    assert not is_rate_limited(None)
+    # a 429 with no usable wait is still a 429 — the wait is just unknown
+    e = RuntimeError("429 Too Many Requests: you have reached your 'api' rate limit.")
+    assert is_rate_limited(e) and hub_rate_limit(e) is None
+
+
+def test_fail_fast_hook_raises_a_picklable_error_carrying_the_wait():
+    import pickle
+
+    from modelmap import hubio
+
+    client = _client_over(_hub_saying_429("281"))
+    try:
+        with pytest.raises(hubio.HubRateLimited) as ei:
+            client.head("https://huggingface.co/o/r/resolve/main/config.json")
+    finally:
+        client.close()
+    e = ei.value
+    assert "429" in str(e) and "retry after 281 seconds" in str(e)
+    # the boundary it has to cross: pickled back to the parent, message intact
+    back = pickle.loads(pickle.dumps(e))
+    assert isinstance(back, hubio.HubRateLimited) and str(back) == str(e)
+    assert hubio.is_rate_limited(back) and hubio.hub_rate_limit(back) == 281
+    # too long to absorb in place: with_retries surfaces it (the server's 503)
+    assert hubio._rate_limit_wait(back) is None
+    # a short window is still waited out in place
+    client = _client_over(_hub_saying_429(retry_after=None, ratelimit='"api";r=0;t=3'))
+    try:
+        with pytest.raises(hubio.HubRateLimited) as ei:
+            client.get("https://huggingface.co/api/models/o/r")
+    finally:
+        client.close()
+    assert hubio._rate_limit_wait(ei.value) == 3.0
+
+
+def test_hub_backoff_does_not_sleep_on_429(monkeypatch):
+    """The whole point: huggingface_hub's http_backoff sleeps the Hub's
+    Retry-After (minutes, at times) before retrying. With the hook installed
+    the call fails in one round trip and never sleeps."""
+    import huggingface_hub.utils._http as hf_http
+    from huggingface_hub.utils import close_session, http_backoff, set_client_factory
+
+    from modelmap import hubio
+
+    def no_sleep(s):
+        raise AssertionError(f"slept {s}s inside a Hub call")
+
+    monkeypatch.setattr(hf_http.time, "sleep", no_sleep)
+    set_client_factory(lambda: _client_over(_hub_saying_429("281")))
+    try:
+        with pytest.raises(hubio.HubRateLimited, match="retry after 281"):
+            http_backoff("HEAD", "https://huggingface.co/o/r/resolve/main/config.json")
+    finally:
+        set_client_factory(hf_http.default_client_factory)
+        close_session()
+
+
+def test_fail_fast_survives_transformers_config_loading(monkeypatch, tmp_path):
+    """End to end through the path production hit: AutoConfig → cached_file →
+    hf_hub_download → HEAD config.json → 429. transformers wraps hub errors
+    in a plain OSError; the 429 and its wait must stay findable."""
+    pytest.importorskip("transformers")
+    import huggingface_hub.utils._http as hf_http
+    from huggingface_hub.utils import close_session, set_client_factory
+
+    from modelmap import hubio
+
+    def no_sleep(s):
+        raise AssertionError(f"slept {s}s inside a Hub call")
+
+    monkeypatch.setattr(hf_http.time, "sleep", no_sleep)
+    set_client_factory(lambda: _client_over(_hub_saying_429("281")))
+    try:
+        from transformers import AutoConfig
+
+        with pytest.raises(Exception) as ei:
+            AutoConfig.from_pretrained("modelmap-tests/never-cached", cache_dir=str(tmp_path))
+    finally:
+        set_client_factory(hf_http.default_client_factory)
+        close_session()
+    assert hubio.is_rate_limited(ei.value), repr(ei.value)
+    assert hubio.hub_rate_limit(ei.value) == 281

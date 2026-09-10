@@ -1,16 +1,25 @@
-"""Retry wrapper for Hub metadata calls.
+"""Retry wrapper for Hub metadata calls, and the Hub-429 fail-fast hook.
 
 Header sweeps make dozens-to-hundreds of ranged requests; an occasional
 connection gets refused or times out mid-burst. Retry transport-level
 failures with exponential backoff — never HTTP-level errors (404/403/gated
 are real answers, not flakiness).
+
+A Hub 429 is its own case. huggingface_hub honours the Hub's `Retry-After`
+by sleeping it out inside the call — 45–281 s observed in production on a
+shared egress IP — which inside a pool worker means the server's wall-clock
+budget expires first and a visitor gets a 504 for a two-second model.
+`fail_fast_on_hub_429` turns that into an immediate `HubRateLimited` so the
+server can answer 503 + Retry-After honestly, and `with_retries` still
+absorbs the short waits in place.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import time
-from typing import Callable, TypeVar
+from typing import Callable, Mapping, TypeVar
 
 log = logging.getLogger(__name__)
 
@@ -41,33 +50,130 @@ def is_auth_error(e: BaseException | None) -> bool:
     that needs a token. These must surface to the caller with their original
     message — the fallback ladder degrading them into "no safetensors headers"
     hides the one thing the user can actually fix."""
-    seen: set[int] = set()
-    while e is not None and id(e) not in seen:
-        seen.add(id(e))
-        if type(e).__name__ == "GatedRepoError":
+    for cur in _chain(e):
+        if type(cur).__name__ == "GatedRepoError":
             return True
-        low = str(e).lower()
+        low = str(cur).lower()
         if "gated" in low or ("401" in low and "huggingface.co" in low):
             return True
-        e = e.__cause__ or e.__context__
     return False
 
 
+def _chain(e: BaseException | None):
+    seen: set[int] = set()
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        yield e
+        e = e.__cause__ or e.__context__
+
+
+# ------------------------------------------------------------------ Hub 429s
+
 MAX_RATE_LIMIT_WAIT_S = 20.0
+
+_RETRY_AFTER_RE = re.compile(r"retry after (\d+)")
+
+
+class HubRateLimited(RuntimeError):
+    """The Hub answered 429 and we are not waiting it out in place.
+
+    Raised from the shared client's response hook (`fail_fast_on_hub_429`)
+    and by the GGUF fetcher, and re-raised at the top of a worker's exception
+    chain by the server. Deliberately a plain single-message exception: it
+    crosses the worker boundary by pickling, which keeps `args` and drops
+    `__cause__`, so everything the parent needs is in the message —
+    "429 Too Many Requests … retry after N seconds"."""
+
+
+def _looks_rate_limited(msg: str) -> bool:
+    low = msg.lower()
+    # huggingface_hub says "rate limit"; a raw httpx 429 says "Too Many Requests"
+    return "429" in msg and ("rate limit" in low or "rate-limit" in low or "too many requests" in low)
+
+
+def is_rate_limited(e: BaseException | None) -> bool:
+    """True when `e`, or anything in its cause chain, is a Hub 429. Walks
+    the chain because transformers wraps hub errors in a plain OSError."""
+    return any(_looks_rate_limited(str(cur)) for cur in _chain(e))
+
+
+def hub_rate_limit(e: BaseException | None) -> int | None:
+    """Seconds the Hub asked us to wait, read off the first rate-limit message
+    in the cause chain; None when unknown or when `e` is not a 429 at all."""
+    for cur in _chain(e):
+        msg = str(cur)
+        if _looks_rate_limited(msg):
+            m = _RETRY_AFTER_RE.search(msg.lower())
+            return int(m.group(1)) if m else None
+    return None
+
+
+def retry_after_seconds(headers: Mapping[str, str]) -> int | None:
+    """How long a 429 asks us to wait: `Retry-After` in its delay-seconds
+    form, else the IETF `ratelimit` header's reset; None when neither is
+    usable (an HTTP-date Retry-After is not parsed)."""
+    for k, v in headers.items():
+        if k.lower() == "retry-after" and v.strip().isdigit():
+            return int(v.strip())
+    try:
+        from huggingface_hub.utils import parse_ratelimit_headers
+
+        info = parse_ratelimit_headers(headers)
+    except Exception:  # older hub, or a header it can't parse
+        return None
+    reset = getattr(info, "reset_in_seconds", None)
+    return int(reset) if reset is not None else None
+
+
+def _fail_fast_on_429(response) -> None:
+    """httpx response hook: a 429 becomes `HubRateLimited` before
+    huggingface_hub's backoff can sleep on it. Raising here makes httpx close
+    the response, and the exception carries no socket — it pickles."""
+    if response.status_code != 429:
+        return
+    wait = retry_after_seconds(response.headers)
+    req = response.request
+    msg = f"429 Too Many Requests: the Hub is rate-limiting {req.method} {req.url}"
+    if wait is not None:
+        msg += f"; retry after {wait} seconds"
+    raise HubRateLimited(msg)
+
+
+def _hub_client():
+    """huggingface_hub's own default client (request-id + offline hooks,
+    redirects, no timeout) with the fail-fast response hook added."""
+    try:
+        from huggingface_hub.utils._http import default_client_factory
+
+        client = default_client_factory()
+    except ImportError:  # the factory moved: rebuild the essentials
+        import httpx
+
+        log.warning("huggingface_hub.default_client_factory not found; using a bare httpx client")
+        client = httpx.Client(follow_redirects=True, timeout=None)
+    hooks = dict(client.event_hooks)
+    hooks["response"] = [*hooks.get("response", []), _fail_fast_on_429]
+    client.event_hooks = hooks
+    return client
+
+
+def fail_fast_on_hub_429() -> None:
+    """Make every huggingface_hub call in this process raise `HubRateLimited`
+    the moment the Hub answers 429, instead of sleeping out its Retry-After
+    inside the call. The server installs this in each extraction worker; a
+    CLI user who would rather wait keeps huggingface_hub's default."""
+    from huggingface_hub.utils import set_client_factory
+
+    set_client_factory(_hub_client)
 
 
 def _rate_limit_wait(e: BaseException) -> float | None:
     """Seconds the Hub asks us to wait on a 429, when that wait is short enough
     to absorb inside the request; None for anything else."""
-    msg = str(e)
-    low = msg.lower()
-    # huggingface_hub says "rate limit"; a raw httpx 429 says "Too Many Requests"
-    if "429" not in msg or ("rate limit" not in low and "too many requests" not in low):
+    if not is_rate_limited(e):
         return None
-    import re
-
-    m = re.search(r"retry after (\d+)", msg.lower())
-    wait = float(m.group(1)) if m else 5.0
+    wait = hub_rate_limit(e)
+    wait = float(wait) if wait is not None else 5.0
     return wait if wait <= MAX_RATE_LIMIT_WAIT_S else None
 
 

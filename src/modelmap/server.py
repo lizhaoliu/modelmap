@@ -24,7 +24,6 @@ import concurrent.futures
 import hashlib
 import logging
 import multiprocessing
-import re
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -40,7 +39,7 @@ from modelmap.analytics import (
     estimate_throughput, plan_serving, plan_training, summarize,
 )
 from modelmap.gallery import CLASSICS, trending, trending_ids
-from modelmap.hubio import is_auth_error
+from modelmap.hubio import HubRateLimited, hub_rate_limit, is_auth_error, is_rate_limited
 from modelmap.ids import is_local, parse_model_id
 from modelmap.ratelimit import RateLimiter
 from modelmap.schema import SCHEMA_VERSION
@@ -108,6 +107,16 @@ def _worker_init(mem_mb: int) -> None:
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
     os.environ.setdefault("OMP_NUM_THREADS", "1")
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    # a Hub 429 must not be slept out in here: huggingface_hub honours the
+    # Hub's Retry-After (45–281 s seen in production) and this request's whole
+    # wall-clock budget is MODELMAP_TIMEOUT — fail fast, let the parent answer
+    # 503 + Retry-After
+    try:
+        from modelmap.hubio import fail_fast_on_hub_429
+
+        fail_fast_on_hub_429()
+    except Exception as e:  # an older huggingface_hub without client factories
+        log.warning("Hub fail-fast hook not installed: %s", e)
     # die with the parent: a SIGKILLed server must not leave 350 MB workers behind
     try:
         import ctypes
@@ -145,6 +154,15 @@ def _extract_job(
             allow_local=allow_local, trust_remote_code=trust_remote_code,
         ).to_json_dict()
     except BaseException as e:
+        # a Hub 429 anywhere down the cause chain must reach the parent as the
+        # top-level message: transformers wraps hub errors in a plain OSError,
+        # and pickling drops __cause__ on the way across
+        if is_rate_limited(e) and not isinstance(e, HubRateLimited):
+            wait = hub_rate_limit(e)
+            raise HubRateLimited(
+                "429 Too Many Requests: the Hub is rate-limiting this server"
+                + (f"; retry after {wait} seconds" if wait else "")
+            ) from None
         # exceptions reach the parent by pickling; one that can't round-trip
         # (httpx errors dragging live sockets, exotic __init__ signatures)
         # kills the worker mid-sendback and masquerades as a memory death.
@@ -247,9 +265,8 @@ def _run_extraction(model_id: str, revision: str, token: str | None) -> bytes:
             )
         msg = str(e)
         low = msg.lower()
-        if "429" in msg and ("rate limit" in low or "too many requests" in low):
-            m = re.search(r"retry after (\d+)", low)
-            wait = int(m.group(1)) if m else 60
+        if is_rate_limited(e):
+            wait = hub_rate_limit(e) or 60
             raise HTTPException(
                 503,
                 f"the Hugging Face Hub is rate-limiting this server's requests right now (shared IP); "

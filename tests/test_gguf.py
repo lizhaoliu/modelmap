@@ -201,7 +201,55 @@ def test_status_errors_are_plain_and_picklable():
     assert "gated" in str(gated)
     limited = _status_error(429, "f.gguf", "u")
     assert "429 Too Many Requests" in str(limited)
+    # with the Hub's Retry-After the wait travels in the message: a short one
+    # is absorbed in place, a long one is quoted to the visitor, never guessed
+    from modelmap.hubio import HubRateLimited, hub_rate_limit
+
+    quoted = _status_error(429, "f.gguf", "u", {"Retry-After": "90"})
+    assert isinstance(quoted, HubRateLimited) and hub_rate_limit(quoted) == 90
     other = _status_error(500, "f.gguf", "u")
     assert "HTTP 500" in str(other)
-    for e in (gated, limited, other):
+    for e in (gated, limited, quoted, other):
         assert str(pickle.loads(pickle.dumps(e))) == str(e)
+
+
+def test_header_retry_after_a_short_429_opens_a_fresh_fetcher(monkeypatch):
+    """A retried header read must open a new fetcher: read_header closes its
+    client in `finally`, and reusing it answered "Cannot send a request, as
+    the client has been closed" in production instead of the honest
+    rate-limit story. A long Retry-After is not retried at all — it surfaces
+    for the server's 503."""
+    from modelmap import extract
+    from modelmap.extract import extract_graph
+    from modelmap.hubio import HubRateLimited
+
+    data = build_gguf()
+    opened: list[str] = []
+    limit_first_with = {"Retry-After": "2"}
+
+    def fake_hub_fetcher(model_id, filename, revision, token):
+        opened.append(filename)
+        closed: list[int] = []
+
+        def fetch(off, n):
+            assert not closed, "fetch used after close — the production bug"
+            if len(opened) == 1:
+                raise gguf._status_error(429, filename, "u", limit_first_with)
+            return data[off : off + n]
+
+        fetch.close = lambda: closed.append(1)
+        return fetch
+
+    monkeypatch.setattr(gguf, "hub_fetcher", fake_hub_fetcher)
+    monkeypatch.setattr(extract, "_list_files", lambda *a, **k: ["tiny-Q4_K_M.gguf"])
+    monkeypatch.setattr("modelmap.hubio.time.sleep", lambda _: None)
+
+    g = extract_graph("o/tiny-gguf")
+    assert opened == ["tiny-Q4_K_M.gguf"] * 2  # second attempt, second fetcher
+    assert g.to_json_dict()["nodes"]
+
+    opened.clear()
+    limit_first_with["Retry-After"] = "281"
+    with pytest.raises(HubRateLimited, match="retry after 281"):
+        extract_graph("o/tiny-gguf")
+    assert opened == ["tiny-Q4_K_M.gguf"]  # not worth retrying in place

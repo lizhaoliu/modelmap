@@ -245,6 +245,12 @@ def _weights_only(src: Source, revision: str, token: str | None, notes: list[str
         ) from e
 
 
+def _open_gguf(src: Source, f: str, revision: str, token: str | None) -> gguf.Fetch:
+    if src.local:
+        return gguf.local_fetcher(os.path.join(src.repo, f) if os.path.isdir(src.repo) else src.repo)
+    return gguf.hub_fetcher(src.repo, f, revision, token)
+
+
 def _extract_gguf(
     src: Source, revision: str, token: str | None, files: list[str],
     variants: dict[str, list[str]], seq_len: int, notes: list[str],
@@ -256,9 +262,9 @@ def _extract_gguf(
         shards = shards[: gguf.MAX_SHARDS]
     headers = []
     for f in shards:
-        fetch = gguf.local_fetcher(os.path.join(src.repo, f) if os.path.isdir(src.repo) else src.repo) if src.local \
-            else gguf.hub_fetcher(src.repo, f, revision, token)
-        headers.append(with_retries(lambda fetch=fetch: gguf.read_header(fetch)))
+        # a fresh fetcher per attempt: read_header closes its client when it
+        # finishes, and a retry (a short Hub 429) must not reuse a closed one
+        headers.append(with_retries(lambda f=f: gguf.read_header(_open_gguf(src, f, revision, token))))
     head = headers[0]
     extra = {"weights_format": "gguf", "variant": label, "variants": list(variants)}
     if len(shards) > 1:

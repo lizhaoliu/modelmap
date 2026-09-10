@@ -74,6 +74,11 @@ Extraction handles **attacker-chosen input** (any public repo id), so:
 - Per-client rate limiting and global back-pressure bound the cost of abuse; put a real
   limiter/WAF at the edge for anything internet-facing at scale.
 - Search proxies the Hub's public model search; it is rate-limited like extraction.
+- A Hub `429` comes back as `503` + `Retry-After` within milliseconds: every worker installs a
+  huggingface_hub client hook that raises instead of sleeping out the Hub's `Retry-After`
+  (45–281 s observed from Cloud Run's shared egress — longer than `MODELMAP_TIMEOUT`, so the
+  visitor would otherwise get a 504 for a two-second model). Waits of ≤ 20 s are absorbed in
+  place. Only `MODELMAP_HF_TOKEN` lowers how often the Hub says 429 in the first place.
 
 What this is *not*: a syscall sandbox. The trust boundary is "transformers' own model
 classes instantiated from a config dict"; if you need stronger isolation, run the worker

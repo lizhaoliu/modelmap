@@ -112,20 +112,28 @@ def hub_fetcher(model_id: str, filename: str, revision: str, token: str | None) 
                 # Request/Response (open SSL stream) along, and exceptions
                 # cross the worker's process boundary by pickling — an
                 # unpicklable one kills the worker mid-sendback
-                raise _status_error(r.status_code, filename, url)
+                raise _status_error(r.status_code, filename, url, r.headers)
             return _read_window(r, offset, length)
 
     fetch.close = client.close  # type: ignore[attr-defined]
     return fetch
 
 
-def _status_error(status: int, filename: str, url: str) -> "GGUFError":
+def _status_error(status: int, filename: str, url: str, headers=None) -> Exception:
     """A plain, picklable error whose wording routes it to the right friendly
-    answer upstream: 401/403 → the gated message, 429 → the rate-limit 503."""
+    answer upstream: 401/403 → the gated message, 429 → the rate-limit 503
+    (carrying the Hub's Retry-After, so a short wait is absorbed in place and
+    a long one is quoted to the visitor instead of guessed at)."""
     if status in (401, 403):
         return GGUFError(f"{status} on '{filename}' — a gated repo needs its license accepted and a token ({url})")
     if status == 429:
-        return GGUFError(f"429 Too Many Requests from the Hub fetching '{filename}'")
+        from modelmap.hubio import HubRateLimited, retry_after_seconds
+
+        wait = retry_after_seconds(headers or {})
+        return HubRateLimited(
+            f"429 Too Many Requests from the Hub fetching '{filename}'"
+            + (f"; retry after {wait} seconds" if wait is not None else "")
+        )
     return GGUFError(f"HTTP {status} from the Hub fetching '{filename}' ({url})")
 
 
