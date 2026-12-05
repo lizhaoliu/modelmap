@@ -101,7 +101,9 @@ def test_auth_error_by_message():
 
 def _hub_saying_429(retry_after: str | None = "281", ratelimit: str | None = None):
     """A canned Hub: every request is a 429 with the given headers."""
-    import httpx
+    from modelmap.hubio import hub_httpx
+
+    httpx = hub_httpx()  # the Hub client's own module (httpx2 on hub 2.x)
 
     def handler(request):
         headers = {}
