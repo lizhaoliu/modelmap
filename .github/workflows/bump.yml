@@ -39,11 +39,11 @@ jobs:
           before=${before#transformers==}; after=${after#transformers==}
           echo "before=$before" >> "$GITHUB_OUTPUT"
           echo "after=$after" >> "$GITHUB_OUTPUT"
-          # The release decides, not the lock file: a runner whose uv is newer
-          # than the one that wrote uv.lock rewrites it in its own format
-          # without changing a single version — and `git diff uv.lock` called
-          # that a bump (the first run opened "transformers 5.26.0" against a
-          # main already on 5.26.0).
+          # The release decides, not the lock file: `uv lock --upgrade-package`
+          # re-resolves and writes uv.lock afresh, which can change its layout
+          # (lock revision, marker placement) without changing one version —
+          # and `git diff uv.lock` called that a bump (the first run opened
+          # "transformers 5.26.0" against a main already on 5.26.0).
           if [ -z "$after" ] || [ "$before" = "$after" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "transformers ${before:-?} is still the latest release — nothing to do" >> "$GITHUB_STEP_SUMMARY"
@@ -76,7 +76,13 @@ jobs:
           MODELMAP_RATE_BURST: "100"
         run: |
           python scripts/canary.py --base https://modelmap.cc --limit 20 --json "$RUNNER_TEMP/prod.json" || true
-          uv run modelmap serve --port 7860 > "$RUNNER_TEMP/server.log" 2>&1 &
+          # From the venv, and stopped when this step ends: a server left
+          # running under `uv run` holds uv's cache lock, and setup-uv's
+          # post-job `uv cache prune` then waits on it and fails the job —
+          # after everything else in it had succeeded.
+          .venv/bin/modelmap serve --port 7860 > "$RUNNER_TEMP/server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null; wait "$server" 2>/dev/null || true' EXIT
           for i in $(seq 1 60); do curl -fsS http://127.0.0.1:7860/api/health > /dev/null && break; sleep 1; done
           # exit status ignored on purpose: FAIL rows and low coverage belong in
           # the PR body for a human to weigh, not in a red job that hides them
