@@ -27,8 +27,8 @@ def _kv_str_array(k, items):
     return _s(k) + struct.pack("<I", 9) + struct.pack("<I", 8) + struct.pack("<Q", len(items)) + b"".join(_s(i) for i in items)
 
 
-def _tensor(name, dims, ggml_type):
-    return _s(name) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", d) for d in dims) + struct.pack("<I", ggml_type) + struct.pack("<Q", 0)
+def _tensor(name, dims, ggml_type, offset=0):
+    return _s(name) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", d) for d in dims) + struct.pack("<I", ggml_type) + struct.pack("<Q", offset)
 
 
 def build_gguf(vocab=100, hidden=64, layers=2, ffn=128, heads=4, kv_heads=2, tied=False) -> bytes:
@@ -277,3 +277,142 @@ def test_header_retry_after_a_short_429_opens_a_fresh_fetcher(monkeypatch):
     with pytest.raises(HubRateLimited, match="retry after 281"):
         extract_graph("o/tiny-gguf")
     assert opened == ["tiny-Q4_K_M.gguf"]  # not worth retrying in place
+
+
+# ------------------------------------------------- quant types outside the table
+
+
+def test_unlisted_quant_types_are_measured_from_tensor_offsets():
+    """A fork's own quant type (PrismML's ternary files: GGML type 142) has no
+    bits-per-weight to look up. Priced at the 16-bit fallback, a 7 GB file
+    read "≈50 GB of tensors". The header's offsets say how wide it really is."""
+    from modelmap import analytics
+
+    tensors = [
+        _tensor("blk.0.attn_q.weight", [100, 64], 142, offset=0),  # 6400 values in 1600 bytes + 32 of padding
+        _tensor("blk.0.attn_k.weight", [100, 64], 142, offset=1632),
+        _tensor("blk.0.attn_norm.weight", [64], 0, offset=3264),  # f32: a listed type stays as it is
+        _tensor("blk.0.attn_v.weight", [100, 64], 142, offset=3520),  # the last one: open-ended, takes the measured width
+    ]
+    kv = [_kv_str("general.architecture", "llama")]
+    data = b"GGUF" + struct.pack("<I", 3) + struct.pack("<Q", len(tensors)) + struct.pack("<Q", len(kv)) + b"".join(kv) + b"".join(tensors)
+    h = gguf.read_header(lambda off, n: data[off : off + n])
+    assert [t.dtype for t in h.tensors] == ["2.04bpw", "2.04bpw", "f32", "2.04bpw"]
+    assert any("type 142" in n and "2.04 bits per weight" in n for n in h.notes)
+    assert analytics.bytes_of("2.04bpw", 2) == pytest.approx(2.04 / 8)
+    assert analytics.bytes_of("type142", 2) == 2  # an unmeasured label still falls back
+    assert gguf._coarser("2.04bpw", "q4_k") == "2.04bpw"
+    # offsets that say nothing (all zero): the label is left alone, nothing is claimed
+    flat = build_gguf().replace(struct.pack("<I", 14) + struct.pack("<Q", 0), struct.pack("<I", 142) + struct.pack("<Q", 0))
+    h = gguf.read_header(lambda off, n: flat[off : off + n])
+    assert "type142" in {t.dtype for t in h.tensors} and h.notes == []
+
+
+# ------------------------------------------- architecture from the quantized base
+
+
+def _hdr(arch="newarch", layers=2, hidden=64, heads=4, block=1000, extra_blocks=0, top=500):
+    kv = {"general.architecture": arch, f"{arch}.block_count": layers + extra_blocks,
+          f"{arch}.embedding_length": hidden, f"{arch}.attention.head_count": heads}
+    t = [gguf.GGUFTensor(name="token_embd.weight", shape=[top], dtype="q8_0", numel=top)]
+    for i in range(layers + extra_blocks):
+        t.append(gguf.GGUFTensor(name=f"blk.{i}.attn_qkv.weight", shape=[block], dtype="q4_k", numel=block))
+    return [gguf.GGUFHeader(version=3, kv=kv, tensors=t)]
+
+
+def test_a_claimed_base_architecture_must_match_the_file():
+    """The base model comes from a model card. The file gets a vote."""
+    ok = dict(layers=2, hidden=64, heads=4, params=2500)
+    problem, evidence = gguf.verify_against(_hdr(), **ok)
+    assert problem is None and "2 blocks" in evidence and "an exact match" in evidence
+    # llama.cpp stores a multi-token-prediction head as blocks past the model's depth
+    problem, evidence = gguf.verify_against(_hdr(extra_blocks=1), **ok)
+    assert problem is None and "1 further block" in evidence and "an exact match" in evidence
+    # a little off (a resized vocabulary) is still the same architecture — and says how far off
+    problem, evidence = gguf.verify_against(_hdr(top=520), **ok)
+    assert problem is None and "within 0.80%" in evidence
+    # anything structural is not
+    assert "width" in gguf.verify_against(_hdr(hidden=128), **ok)[0]
+    assert "heads" in gguf.verify_against(_hdr(heads=8), **ok)[0]
+    assert "blocks" in gguf.verify_against(_hdr(layers=1), **ok)[0]
+    assert "parameters" in gguf.verify_against(_hdr(block=1500), **ok)[0]
+
+
+def _serve(monkeypatch, data, base="o/tiny", tags=None):
+    from modelmap import extract
+
+    def fake_hub_fetcher(model_id, filename, revision, token):
+        fetch = lambda off, n: data[off : off + n]  # noqa: E731
+        fetch.close = lambda: None
+        return fetch
+
+    monkeypatch.setattr(gguf, "hub_fetcher", fake_hub_fetcher)
+    monkeypatch.setattr(extract, "_list_files", lambda *a, **k: ["tiny-Q4_K_M.gguf"])
+    asked: list[str] = []
+    monkeypatch.setattr(extract, "_quantized_base", lambda *a, **k: asked.append("card") or base)
+    return asked
+
+
+def test_an_unmapped_gguf_takes_its_architecture_from_the_model_it_quantizes(monkeypatch):
+    """transformers' GGUF table lists a dozen architectures; a quantized
+    repo of anything newer fell to the weights view although its model card
+    names a base model transformers maps fully. Now the base's config builds
+    the map — only once the file itself agrees with it."""
+    from transformers import Qwen3Config
+
+    from modelmap import extract
+    from modelmap.extract import extract_graph
+
+    data = build_gguf().replace(b"qwen3", b"zzzz9")  # an architecture no table knows
+    asked = _serve(monkeypatch, data)
+    tiny = dict(vocab_size=100, hidden_size=64, num_hidden_layers=2, intermediate_size=128,
+                num_attention_heads=4, num_key_value_heads=2, head_dim=16)
+    seen: list[str] = []
+    monkeypatch.setattr(
+        extract.AutoConfig, "from_pretrained",
+        classmethod(lambda cls, repo, **k: seen.append(repo) or Qwen3Config(**tiny)),
+    )
+    d = extract_graph("o/tiny-gguf").to_json_dict()
+    assert asked == ["card"] and seen == ["o/tiny"]
+    assert d["fidelity"] in ("full", "structural") and d["architecture"] == "Qwen3ForCausalLM"
+    assert d["weights_format"] == "gguf" and d["variant"] == "Q4_K_M"
+    note = next(n for n in d["notes"] if n.startswith("architecture from o/tiny"))
+    assert "'zzzz9'" in note and "2 blocks, width 64" in note and "within" in note
+    by = {n["id"]: n for n in d["nodes"]}
+    assert by["model.layers.0.self_attn.q_proj"]["dtype"] == "q4_k"  # the file's quant types, on the base's modules
+    assert not any("weights view" in n for n in d["notes"])
+
+    # a card that names the wrong model: the file disagrees, and the map falls back saying so
+    monkeypatch.setattr(
+        extract.AutoConfig, "from_pretrained",
+        classmethod(lambda cls, repo, **k: Qwen3Config(**{**tiny, "num_hidden_layers": 6})),
+    )
+    d = extract_graph("o/tiny-gguf").to_json_dict()
+    assert d["fidelity"] == "weights"
+    assert any("does not match it (6 blocks vs the file's 2)" in n for n in d["notes"])
+    assert any("no config mapping for GGUF architecture 'zzzz9'" in n for n in d["notes"])
+
+    # no base on the card: exactly the old behaviour, and no config is fetched
+    seen.clear()
+    _serve(monkeypatch, data, base=None)
+    monkeypatch.setattr(
+        extract.AutoConfig, "from_pretrained", classmethod(lambda cls, repo, **k: seen.append(repo) or Qwen3Config(**tiny))
+    )
+    assert extract_graph("o/tiny-gguf").to_json_dict()["fidelity"] == "weights" and seen == []
+
+
+def test_a_throttled_base_lookup_is_an_error_not_a_cached_fallback(monkeypatch):
+    from modelmap import extract
+    from modelmap.extract import extract_graph
+    from modelmap.hubio import HubRateLimited, is_rate_limited
+
+    _serve(monkeypatch, build_gguf().replace(b"qwen3", b"zzzz9"))
+    monkeypatch.setattr("modelmap.hubio.time.sleep", lambda _: None)
+
+    def throttled(*a, **k):
+        raise HubRateLimited("429 Too Many Requests: rate limit. Retry after 120 seconds")
+
+    monkeypatch.setattr(extract, "_quantized_base", throttled)
+    with pytest.raises(Exception) as e:
+        extract_graph("o/tiny-gguf")
+    assert is_rate_limited(e.value)
