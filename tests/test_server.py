@@ -584,6 +584,81 @@ def test_a_slow_refresh_is_not_a_dead_worker(client, monkeypatch):
     assert resets == [1]
 
 
+# ------------------------------------------------- worker lifetime (pool hygiene)
+
+
+def _gone(pid: int) -> bool:
+    """True once the process has exited (reaped, or a zombie awaiting its reaper)."""
+    import os
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+    except OSError:
+        return False
+
+
+def test_a_worker_outlives_the_thread_that_spawned_it():
+    """The pool spawns a worker from whichever request thread calls submit(),
+    and those threads are retired after a few idle seconds. PR_SET_PDEATHSIG
+    is tied to that *thread*: it SIGKILLed a warm worker at every quiet spell
+    and broke the pool under the next request."""
+    import os
+
+    pool = server._make_pool()
+    try:
+        seen: list[int] = []
+        t = threading.Thread(target=lambda: seen.append(pool.submit(os.getpid).result(timeout=120)))
+        t.start()
+        t.join()
+        time.sleep(0.5)  # a death signal would have landed by now
+        assert not _gone(seen[0])
+        assert pool.submit(os.getpid).result(timeout=120) == seen[0]  # same warm worker, pool intact
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def test_workers_die_with_the_server_process():
+    """…and the reason that signal was there still holds: a SIGKILLed server
+    must not leave its extraction workers behind."""
+    import os
+    import signal
+    import subprocess
+    import sys
+
+    code = (
+        "import os, sys, time\n"
+        "import modelmap.server as server\n"
+        "if __name__ == '__main__':\n"
+        "    pool = server._make_pool()\n"
+        "    print(pool.submit(os.getpid).result(timeout=120), flush=True)\n"
+        "    time.sleep(120)\n"
+    )
+    parent = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+    try:
+        worker = int(parent.stdout.readline())
+        assert not _gone(worker)
+        parent.send_signal(signal.SIGKILL)
+        parent.wait(timeout=10)
+        deadline = time.time() + 10
+        while not _gone(worker) and time.time() < deadline:
+            time.sleep(0.1)
+        assert _gone(worker)
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+        try:
+            os.kill(worker, signal.SIGKILL)
+        except (ProcessLookupError, NameError):
+            pass
+
+
 # ------------------------------------------------------- seed tier (baked gallery)
 
 

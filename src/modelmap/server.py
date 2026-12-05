@@ -90,6 +90,34 @@ def _reset_pool_locked() -> None:
     _pool = _make_pool()
 
 
+def _die_with_parent() -> None:
+    """A SIGKILLed server must not leave 350 MB workers behind.
+
+    Not PR_SET_PDEATHSIG, which this used to be: that signal fires when the
+    *thread* that forked the worker exits, not the process — and the pool
+    spawns a worker from whichever request thread happens to call submit().
+    Those are AnyIO worker threads, retired after 10 s idle, so every quiet
+    spell SIGKILLed a warm worker: the next request paid a cold start, and one
+    that raced the kill was answered "exceeded the worker's memory limit".
+    Instead, a daemon thread waits on the pipe multiprocessing already holds
+    open to the parent *process*; it reads EOF only when that process is gone,
+    however it went."""
+    import os
+
+    parent = multiprocessing.parent_process()
+    if parent is None:  # not a pool worker
+        return
+
+    def watch() -> None:
+        try:
+            parent.join()
+        except Exception:
+            return  # can't tell: staying alive is the safe mistake
+        os._exit(1)
+
+    threading.Thread(target=watch, name="modelmap-parent-watch", daemon=True).start()
+
+
 def _worker_init(mem_mb: int) -> None:
     """Sandbox-lite for extraction processes: quiet, single-threaded, and
     hard-capped on address space so a hostile repo can at worst kill its own
@@ -117,15 +145,7 @@ def _worker_init(mem_mb: int) -> None:
         fail_fast_on_hub_429()
     except Exception as e:  # an older huggingface_hub without client factories
         log.warning("Hub fail-fast hook not installed: %s", e)
-    # die with the parent: a SIGKILLed server must not leave 350 MB workers behind
-    try:
-        import ctypes
-        import signal
-
-        libc = ctypes.CDLL("libc.so.6", use_errno=True)
-        libc.prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
-    except (OSError, AttributeError):  # non-Linux
-        pass
+    _die_with_parent()
     try:
         import resource
 
