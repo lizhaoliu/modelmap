@@ -24,6 +24,7 @@ import concurrent.futures
 import hashlib
 import logging
 import multiprocessing
+import re
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -254,6 +255,28 @@ def _release(key: str) -> None:
         _inflight.pop(key, None)
 
 
+# a 404 as an HTTP status — "404 Client Error" (huggingface_hub), "'404 Not
+# Found'" (httpx), "HTTP 404" — not three digits that happen to sit in a
+# message. Every Hub error quotes a request id of some sixty random hex
+# digits, so a bare `"404" in msg` sent roughly one gated repo in seventy to
+# "not found on the Hub"; a model called gpt-404 got it every time.
+_HTTP_404 = re.compile(r"\b404 (?:client error|not found)\b|\bhttp(?: error)?:? 404\b|\bstatus(?: code)?[ :=]+404\b", re.I)
+# a worker error that could not be pickled arrives flattened to
+# RuntimeError("<OriginalType>: message") — the type is then in the message
+_FLATTENED_NOT_FOUND = re.compile(r"^\w*NotFound\w*:")
+
+
+def _says_not_found(name: str, msg: str) -> bool:
+    """Did extraction fail because the repo (or what was asked of it) is not there?"""
+    return bool(
+        "NotFound" in name
+        or _FLATTENED_NOT_FOUND.match(msg)
+        or "not a valid model identifier" in msg
+        or "repository not found" in msg.lower()
+        or _HTTP_404.search(msg)
+    )
+
+
 def _await(fut: concurrent.futures.Future, patient: bool):
     """The extraction's result. A request waits MODELMAP_TIMEOUT and no longer.
 
@@ -332,7 +355,10 @@ def _run_extraction(
                 f"try again in about {wait} s — or add your HF token (top bar → token), which carries its own quota",
                 headers={"Retry-After": str(wait)},
             )
-        if "NotFound" in name or "not a valid model identifier" in msg or "repository not found" in low or "404" in msg:
+        # which of the answers below a failure got is the first question when
+        # one looks wrong — say it once, here, rather than reconstruct it
+        log.info("extraction of %s failed: %s: %s", model_id, name, " ".join(msg.split())[:300])
+        if _says_not_found(name, msg):
             # the Hub answers 401 "Repository Not Found" for unknown *and* private repos alike
             raise HTTPException(
                 404,
