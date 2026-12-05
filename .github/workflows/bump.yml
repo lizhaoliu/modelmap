@@ -36,10 +36,25 @@ jobs:
           before=$(uv export --frozen --no-hashes --no-emit-project | grep -E '^transformers==' || true)
           uv lock --upgrade-package transformers --upgrade-package huggingface-hub --upgrade-package tokenizers
           after=$(uv export --frozen --no-hashes --no-emit-project | grep -E '^transformers==' || true)
-          echo "before=${before#transformers==}" >> "$GITHUB_OUTPUT"
-          echo "after=${after#transformers==}" >> "$GITHUB_OUTPUT"
-          if git diff --quiet -- uv.lock; then echo "changed=false" >> "$GITHUB_OUTPUT"; else echo "changed=true" >> "$GITHUB_OUTPUT"; fi
-          echo "transformers ${before#transformers==} → ${after#transformers==}" >> "$GITHUB_STEP_SUMMARY"
+          before=${before#transformers==}; after=${after#transformers==}
+          echo "before=$before" >> "$GITHUB_OUTPUT"
+          echo "after=$after" >> "$GITHUB_OUTPUT"
+          # The release decides, not the lock file: a runner whose uv is newer
+          # than the one that wrote uv.lock rewrites it in its own format
+          # without changing a single version — and `git diff uv.lock` called
+          # that a bump (the first run opened "transformers 5.26.0" against a
+          # main already on 5.26.0).
+          if [ -z "$after" ] || [ "$before" = "$after" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "transformers ${before:-?} is still the latest release — nothing to do" >> "$GITHUB_STEP_SUMMARY"
+          elif git ls-remote --exit-code --heads origin "bump/transformers-$after" > /dev/null; then
+            # said here rather than after ten minutes of tests and a canary sweep
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "transformers $before → $after: branch bump/transformers-$after already exists — a PR for this release is open or was closed; nothing to do" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "transformers $before → $after" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - uses: actions/setup-node@v4
         if: steps.lock.outputs.changed == 'true'
@@ -110,10 +125,6 @@ jobs:
           TF: ${{ steps.lock.outputs.after }}
         run: |
           branch="bump/transformers-$TF"
-          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
-            echo "branch $branch already exists — a PR for this release is open or was closed; nothing to do" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
