@@ -6,6 +6,7 @@
  * being embeddable. PNG is the SVG rasterized at 2× in an offscreen canvas.
  */
 import type { Edge } from '@xyflow/react'
+import { isWrap } from '../graph/edges'
 import { fmtLens, lensValue, type CostReport, type Lens } from '../analytics/cost'
 import { fmtParams, leafName } from '../fmt'
 import type { MMNode, Rect } from '../graph/layout'
@@ -45,7 +46,8 @@ function wash(hex: string, alpha: number): string {
 
 /** Cubic bezier between node sides — same endpoints as graph/edges.tsx */
 function edgePath(s: Rect, t: Rect, dir: 'h' | 'v'): string {
-  if (dir === 'v') {
+  // a wrapped chain's row/column break leaves and enters on the other sides
+  if ((dir === 'v') !== isWrap(s, t, dir)) {
     const x1 = s.x + s.w / 2, y1 = s.y + s.h, x2 = t.x + t.w / 2, y2 = t.y
     const c = Math.max(18, Math.abs(y2 - y1) / 2)
     return `M${x1},${y1} C${x1},${y1 + c} ${x2},${y2 - c} ${x2},${y2}`

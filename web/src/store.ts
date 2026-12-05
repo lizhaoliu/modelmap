@@ -40,10 +40,14 @@ export interface State {
 }
 
 /** Containers open by default: the root and its immediate container children.
- *  Everything deeper starts closed (design doc §07: first view ≈ 10 nodes).
  *  Vision-language models get one more level — their depth-2 children are the
- *  vision tower and the language model, each of which is the real story. */
-function defaultExpanded(index: GraphIndex, doc: GraphDoc): Set<string> {
+ *  vision tower and the language model, each of which is the real story.
+ *
+ *  With `openBlock`, the model's main repeated stack opens onto one
+ *  representative block as well. A first view of ten closed boxes answers
+ *  "what are the parts" but not the question people arrive with — "what is
+ *  inside a block?" — which used to sit two clicks deep behind a ×N badge. */
+export function defaultExpanded(index: GraphIndex, doc: GraphDoc, openBlock = false): Set<string> {
   const out = new Set<string>()
   const isVLM = doc.config.vision_config != null
   for (const [id, kids] of index.children.entries()) {
@@ -54,7 +58,68 @@ function defaultExpanded(index: GraphIndex, doc: GraphDoc): Set<string> {
     else if (isVLM && node.depth === 2 && !index.repeatsByParent.has(id) && kids.length >= 2) out.add(id)
   }
   out.add('')
+  if (openBlock) {
+    const block = blockToOpen(index, out)
+    if (block) {
+      out.add(block.stack)
+      out.add(block.representative)
+    }
+  }
   return out
+}
+
+/** Which block to show opened on first view, or null when opening one would
+ *  cost more than it explains. Opening a stack reveals one node per repeated
+ *  design plus every unique sibling; a uniform stack (one design, ×36) or a
+ *  two-design one (DeepSeek-V3's 3 dense + 58 MoE) stays a tidy column, while
+ *  an interleaved model with a dozen designs becomes a wall of boxes — those
+ *  keep the compact view, and the ×N badge still opens them on request. */
+export function blockToOpen(
+  index: GraphIndex,
+  expanded: Set<string>,
+): { stack: string; representative: string } | null {
+  const stack = mainStack(index, expanded)
+  if (!stack) return null
+  const runs = index.repeatsByParent.get(stack) ?? []
+  const shown = (index.children.get(stack) ?? []).length // representatives + unique siblings
+  if (!runs.length || runs.length > 2 || shown > 3) return null
+  const main = runs.reduce((a, b) => (b.count > a.count ? b : a))
+  const inside = (index.children.get(main.representative) ?? []).length
+  if (!inside || inside > 12) return null
+  return { stack, representative: main.representative }
+}
+
+/** The repeat stack that *is* the model: the heaviest ×N container visible
+ *  under `expanded` (the decoder layers of an LLM, the language model's
+ *  layers in a VLM rather than its smaller vision tower). */
+export function mainStack(index: GraphIndex, expanded: Set<string>): string | null {
+  let best: string | null = null
+  let bestParams = -1
+  for (const id of index.repeatsByParent.keys()) {
+    const node = index.byId.get(id)
+    if (!node) continue
+    // visible only if every ancestor is open
+    let cur = node.parent
+    let visible = true
+    while (cur != null && cur !== '') {
+      if (!expanded.has(cur)) {
+        visible = false
+        break
+      }
+      cur = index.byId.get(cur)?.parent ?? null
+    }
+    if (visible && node.params > bestParams) {
+      best = id
+      bestParams = node.params
+    }
+  }
+  return best
+}
+
+/** Room for an opened block without shrinking the whole map to a thumbnail:
+ *  phones, small embeds and split panes keep the compact first view. */
+function roomForBlock(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth >= 1100 && window.innerHeight >= 620
 }
 
 /** Design doc §10 render budget: never mount more than this many nodes.
@@ -109,6 +174,9 @@ function enforceBudget(state: State, expanded: Set<string>, opened: string | nul
 export interface StoreOptions {
   /** write ?sel= and push /m/{id} history — only the primary store should */
   syncUrl: boolean
+  /** open the main stack's representative block on load (the single-model
+   *  view; compare panes stay compact so the two sides line up at a glance) */
+  openBlock?: boolean
 }
 
 export type GraphStore = UseBoundStore<StoreApi<State>>
@@ -145,7 +213,7 @@ export function createGraphStore(opts: StoreOptions): GraphStore {
       loading: null,
       error: null,
       errorModel: null,
-      expanded: defaultExpanded(index, doc),
+      expanded: defaultExpanded(index, doc, !!opts.openBlock && roomForBlock()),
       selected: null,
     })
     if (opts.syncUrl) {
@@ -169,7 +237,7 @@ export function createGraphStore(opts: StoreOptions): GraphStore {
         loading: null,
         error: null,
         errorModel: null,
-        expanded: defaultExpanded(index, doc),
+        expanded: defaultExpanded(index, doc, !!opts.openBlock && roomForBlock()),
         selected: null,
       })
       if (opts.syncUrl && loadOpts?.push !== false) {
@@ -251,7 +319,7 @@ export function createGraphStore(opts: StoreOptions): GraphStore {
 }
 
 /** The primary store (the /m/{id} view). Compare mode creates two more. */
-export const primaryStore = createGraphStore({ syncUrl: true })
+export const primaryStore = createGraphStore({ syncUrl: true, openBlock: true })
 export const StoreContext = createContext<GraphStore>(primaryStore)
 
 /** Components read whichever store their subtree is bound to. */

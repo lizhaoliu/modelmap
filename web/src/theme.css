@@ -118,11 +118,36 @@ kbd {
 }
 .mm-model-chip:has(.mm-vs) { max-width: 64ch; }
 .mm-topbar-center { flex: 1; display: flex; justify-content: center; min-width: 120px; }
-.mm-topbar .mm-fidelity, .mm-topbar .mm-total-params, .mm-model-chip, .mm-variant, .mm-lens { flex: none; }
+.mm-topbar .mm-fidelity, .mm-topbar .mm-total-params, .mm-variant, .mm-lens { flex: none; }
+/* the model id is the one item that may give way: it ellipsizes (the full id
+   is in its tooltip and the inspector) before any control leaves the bar */
+.mm-model-chip { flex: 0 1 auto; min-width: 9ch; }
+/* site-wide utilities: inline when there is room, one "⋯" menu when not */
+.mm-topbar-utils { display: inline-flex; align-items: center; gap: inherit; flex: none; }
+.mm-btn-more { display: none; padding: 5px 9px; letter-spacing: 0.08em; }
+.mm-btn-more.has-token { color: var(--flow-text); border-color: var(--flow); }
+.mm-more-pop { width: 270px; }
+.mm-more-pop a[role=menuitem] {
+  display: flex; justify-content: space-between; gap: 10px; align-items: baseline;
+  padding: 6px 8px; border-radius: 7px; font-size: 0.84rem; font-weight: 500; color: inherit; text-decoration: none;
+}
+.mm-more-pop a[role=menuitem] .mm-dim { font-size: 0.72rem; font-weight: 400; }
+.mm-more-pop a[role=menuitem]:hover { background: var(--flow-wash); color: var(--flow-text); }
+@media (max-width: 1800px) {
+  .mm-topbar-utils > .mm-btn-token, .mm-topbar-utils > .mm-btn-theme,
+  .mm-topbar-utils > .mm-btn-gh, .mm-topbar-utils > .mm-btn-help { display: none; }
+  .mm-btn-more { display: inline-flex; }
+  .mm-lens-label { display: none; }
+  .mm-lens-assume { max-width: 30ch; overflow: hidden; text-overflow: ellipsis; }
+}
 @media (max-width: 1560px) { .mm-topbar .mm-total-params { display: none; } }
 @media (max-width: 1500px) { .mm-topbar { gap: 8px; } .mm-topbar .mm-btn { padding: 5px 9px; } }
-@media (max-width: 1400px) { .mm-topbar .mm-btn-share { display: none; } }
-@media (max-width: 1320px) { .mm-topbar .mm-fidelity { display: none; } .mm-model-chip { max-width: 18ch; } .mm-topbar .mm-btn-help { display: none; } }
+@media (max-width: 1400px) { .mm-topbar .mm-btn-share { display: none; } .mm-topbar .mm-variant select { max-width: 9ch; } .mm-topbar .mm-lens-assume { max-width: 22ch; } }
+@media (max-width: 1320px) {
+  .mm-topbar .mm-fidelity { display: none; } .mm-model-chip { max-width: 18ch; }
+  /* five lens buttons become one dropdown: the widest control in the bar gives way last */
+  .mm-topbar .mm-lens-seg { display: none; } .mm-topbar .mm-lens-select { display: inline-block; }
+}
 @media (max-width: 1180px) and (min-width: 821px) {
   /* narrow desktop windows: let the bar wrap to two rows rather than clip */
   .mm-topbar { flex-wrap: wrap; height: auto; min-height: 52px; padding: 6px 12px; row-gap: 6px; }
@@ -250,6 +275,7 @@ kbd {
 .react-flow__edge-path { stroke-opacity: 0.85; }
 
 .mm-node {
+  position: relative;
   width: 100%; height: 100%; padding: 8px 12px 7px;
   background: var(--card); border: 1.4px solid var(--k); border-radius: 9px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
@@ -261,6 +287,11 @@ kbd {
               7px -7px 0 -1px var(--card), 7.5px -7.5px 0 0 color-mix(in srgb, var(--k) 55%, transparent);
 }
 .mm-row { display: flex; align-items: center; gap: 8px; }
+/* parameter share: a hairline along the node's bottom edge, filled to the
+   module's fraction of the whole model (default view; lenses use heat) */
+.mm-share { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; pointer-events: none; overflow: hidden; border-radius: 0 0 9px 9px; }
+.mm-share i { display: block; height: 100%; background: color-mix(in srgb, var(--k, var(--muted)) 75%, transparent); }
+.mm-node.is-stack .mm-share { border-radius: 0 0 9px 9px; }
 .mm-row-sub { margin-top: 2px; justify-content: space-between; }
 .mm-name {
   font-family: 'IBM Plex Mono', monospace; font-size: 0.82rem; font-weight: 500;
@@ -462,6 +493,16 @@ kbd {
   padding: 4px 8px; border-right: 1px solid var(--line-soft);
 }
 .mm-lens-btn:last-child { border-right: none; }
+.mm-lens-select {
+  display: none; font-family: 'IBM Plex Mono', monospace; font-size: 0.74rem; color: var(--muted);
+  background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 4px 8px; cursor: pointer;
+}
+.mm-lens-select.is-on { color: var(--flow-text); border-color: var(--flow); background: var(--flow-wash); }
+.mm-lens-label {
+  font-family: 'IBM Plex Mono', monospace; font-size: 0.62rem; text-transform: uppercase; letter-spacing: 0.08em;
+  color: var(--muted); background: var(--code-bg); padding: 5px 8px 5px 10px; border-right: 1px solid var(--line-soft);
+  display: inline-flex; align-items: center; cursor: default;
+}
 .mm-lens-btn:hover { color: var(--ink); }
 .mm-lens-btn.is-on { color: var(--flow-text); background: var(--flow-wash); }
 .mm-lens-assume { white-space: nowrap; }

@@ -60,14 +60,15 @@ with sync_playwright() as p:
     check("precision travels in the URL", "w=int4" in page.url, page.url)
     check("assumptions chip shows the precision", "int4 weights" in page.inner_text(".mm-lens-assume"))
     page.screenshot(path=f"{SHOTS}/m15-1-vram.png")
-    # attention nodes carry the KV share in their hover detail
-    page.locator(".react-flow__node[data-id='model.layers'] .mm-node").first.dblclick()
+    # attention nodes carry the KV share in their hover detail — on screen
+    # without a click, the first view opens one block of the stack
     page.wait_for_selector(".react-flow__node[data-id='model.layers.0.self_attn']", timeout=20000)
-    page.wait_for_timeout(300)
     title = page.locator(".react-flow__node[data-id='model.layers.0.self_attn'] .mm-params").get_attribute("title") or ""
     check("attention badge explains weights + KV", "KV cache" in title and "weights" in title, title)
     # double-click-to-open actually works (it was dead under d3-zoom's dblclick handler)
-    check("double-click opened the stack", page.locator(".react-flow__node[data-id='model.layers.0.mlp']").count() == 1)
+    page.locator(".react-flow__node[data-id='model.layers.0.self_attn'] .mm-node").first.dblclick()
+    page.wait_for_selector(".react-flow__node[data-id='model.layers.0.self_attn.q_proj']", timeout=20000)
+    check("double-click opened the module", page.locator(".react-flow__node[data-id='model.layers.0.self_attn.k_proj']").count() == 1)
     page.locator(".react-flow__node[data-id='lm_head'] .mm-node").first.dblclick()
     page.wait_for_selector(".mm-toast", timeout=3000)
     check("double-clicking a leaf explains itself", "leaf module" in page.inner_text(".mm-toast"))

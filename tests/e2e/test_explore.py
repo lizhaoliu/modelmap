@@ -28,11 +28,23 @@ with sync_playwright() as p:
     check("fidelity full (in the model chip title; the chip only shows when degraded)", "fidelity full" in (page.locator(".mm-model-chip").get_attribute("title") or "") and page.locator(".mm-fidelity").count() == 0)
     page.screenshot(path=f"{SHOTS}/explore-1-default.png")
 
+    # the first view already answers "what is inside a block": the ×12 stack
+    # is open onto its representative, attention and MLP on screen
+    check("first view opens one block of the stack",
+          page.locator(".react-flow__node[data-id='transformer.h.0.attn']").count() == 1
+          and page.locator(".react-flow__node[data-id='transformer.h.0.mlp']").count() == 1, f"{n_nodes} nodes")
+    check("'1 of 12' marker shown", page.locator(".mm-badge", has_text="1 of 12").count() >= 1)
+    check("first view stays a glance", n_nodes <= 20, f"{n_nodes} nodes")
+    check("nodes carry their parameter share", page.locator(".react-flow__node .mm-share").count() >= 3)
+    # collapse the stack from its header, then open it again from the ×12 badge
+    page.locator(".react-flow__node[data-id='transformer.h'] .mm-container-head .mm-chevron").click()
+    page.wait_for_timeout(900)
+    n_closed = page.locator(".react-flow__node").count()
+    check("stack collapses", n_closed < n_nodes, f"{n_nodes} → {n_closed}")
     page.locator(".mm-badge", has_text="×12").click()
     page.wait_for_timeout(900)
     n_after = page.locator(".react-flow__node").count()
-    check("stack expands", n_after > n_nodes, f"{n_nodes} → {n_after}")
-    check("'1 of 12' marker shown", page.locator(".mm-badge", has_text="1 of 12").count() >= 1)
+    check("stack expands", n_after > n_closed, f"{n_closed} → {n_after}")
     page.keyboard.press("0")
     page.wait_for_timeout(600)
     page.screenshot(path=f"{SHOTS}/explore-2-expanded.png")

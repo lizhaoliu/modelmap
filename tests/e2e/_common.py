@@ -22,3 +22,14 @@ def check(name: str, cond: bool, detail: str = "") -> None:
 def finish() -> None:
     print("\n" + ("ALL PASS" if not _failures else f"FAILURES: {_failures}"))
     sys.exit(1 if _failures else 0)
+
+
+def open_util(page, label: str) -> None:
+    """Click a site-wide utility (token, theme, shortcuts): inline in the top
+    bar on wide screens, inside the "⋯" menu below 1800 px."""
+    inline = page.locator(".mm-topbar-utils > .mm-btn", has_text=label)
+    if inline.count() and inline.first.is_visible():
+        inline.first.click()
+        return
+    page.locator(".mm-btn-more").click()
+    page.locator(".mm-more-pop [role=menuitem]", has_text=label).click()

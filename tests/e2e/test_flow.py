@@ -55,7 +55,9 @@ with sync_playwright() as p:
     b2 = page.locator(".mm-flow-step").inner_text()
     check("arrow steps a beat", b1 != b2, f"{b1} → {b2}")
 
-    page.locator(".mm-flow-scrub").fill(str(total))
+    # a range input only accepts values on its 0.01 step, spelled the way the
+    # browser spells them — an arbitrary float ("14.270000000000001") is refused
+    page.locator(".mm-flow-scrub").fill(f"{int(total * 100) / 100:.10g}")
     page.wait_for_timeout(250)
     check("scrub to end reaches lm_head", "lm_head" in page.locator(".mm-hud").inner_text())
     spent = page.locator(".mm-flow-spent").count()

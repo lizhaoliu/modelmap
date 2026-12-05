@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { fmtBytes, fmtInt, LENSES } from '../analytics/cost'
+import { fmtBytes, fmtInt, LENSES, type Lens } from '../analytics/cost'
 import { useCostStore } from '../analytics/costStore'
 import { Planner } from './Planner'
 import { WhatIf } from './WhatIf'
@@ -13,7 +13,21 @@ export function LensBar() {
   const [planOpen, setPlanOpen] = useState(false)
   return (
     <div className="mm-lens">
+      {/* the same choice as the segmented control, for bars too narrow to hold it */}
+      <select
+        className={`mm-lens-select ${lens !== 'none' ? 'is-on' : ''}`}
+        aria-label="Lens"
+        title="Lens: recolor the map by what each module costs"
+        value={lens}
+        onChange={(e) => setLens(e.target.value as Lens)}
+      >
+        <option value="none">lens: off</option>
+        {LENSES.map((l) => (
+          <option key={l.id} value={l.id} title={l.hint}>lens: {l.label}</option>
+        ))}
+      </select>
       <div className="mm-lens-seg" role="radiogroup" aria-label="Lens">
+        <span className="mm-lens-label" title="Lens: recolor the map by what each module costs. Click the active one again to turn it off.">lens</span>
         {LENSES.map((l) => (
           <button
             key={l.id}
