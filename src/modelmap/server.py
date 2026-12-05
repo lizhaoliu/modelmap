@@ -226,22 +226,53 @@ def _release(key: str) -> None:
         _inflight.pop(key, None)
 
 
-def _run_extraction(model_id: str, revision: str, token: str | None) -> bytes:
+def _await(fut: concurrent.futures.Future, patient: bool):
+    """The extraction's result. A request waits MODELMAP_TIMEOUT and no longer.
+
+    Work nobody is waiting on (`patient`) has no deadline at all: on a
+    serverless host the CPU is throttled between requests, so a background
+    extraction can sit frozen for minutes with nothing wrong with it — a
+    wall-clock timeout would call that worker dead and throw away the one
+    warm process the next visitor needs. It gives up only when the pool it
+    runs in has been abandoned (a request's own timeout reset it)."""
+    if not patient:
+        return fut.result(timeout=settings.extraction_timeout_s)
+    pool = _pool
+    while True:
+        try:
+            return fut.result(timeout=30)
+        except concurrent.futures.TimeoutError:
+            if _pool is not pool:
+                raise
+
+
+def _run_extraction(
+    model_id: str, revision: str, token: str | None, *, refreshing: bool = False, patient: bool = False
+) -> bytes:
     """Blocking: returns the gzip wire bytes, or raises HTTPException with a
     friendly status. The request that owns the extraction is the only one
-    that writes the cache; de-duplicated followers just encode the result."""
+    that writes the cache; de-duplicated followers just encode the result.
+    `refreshing` marks a re-extraction of a stale entry nobody asked to
+    replace: it never trades a better cached map for a worse one. `patient`
+    marks one that runs behind the request path (see `_await`)."""
     key = f"{model_id}@{revision}"
     if token is not None:  # same token + repo still shares one extraction
         key += "#" + hashlib.sha1(token.encode()).hexdigest()[:12]
     fut, owner = _submit_shared(key, model_id, revision, token)
     try:
-        doc = fut.result(timeout=settings.extraction_timeout_s)
+        doc = _await(fut, patient)
         # local checkpoints change under us: never cached on disk
         if owner and token is None and not is_local(model_id):
+            if refreshing and cache.is_downgrade(model_id, revision, doc):
+                log.warning(
+                    "refresh of %s came back as a %s view; keeping the cached map", model_id, doc.get("fidelity")
+                )
+                cache.touch(model_id, revision)
+                return cache.get_bytes(model_id, revision) or cache.encode(doc)
             return cache.put(model_id, revision, doc)
         return cache.encode(doc)
     except concurrent.futures.TimeoutError:
-        if owner:
+        if owner and not patient:  # a patient wait ends because the pool is already gone
             _reset_pool()
         raise HTTPException(504, f"extraction exceeded {settings.extraction_timeout_s}s")
     except HTTPException:
@@ -295,18 +326,58 @@ def _run_extraction(model_id: str, revision: str, token: str | None) -> bytes:
             _release(key)
 
 
+# ------------------------------------------------- stale-while-revalidate
+
+# One refresh at a time, off the request path: a visitor to a stale entry gets
+# the cached map immediately, and the pool is never more than one worker deep
+# in work nobody is waiting for.
+_refresh_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="refresh")
+_refresh_tried: dict[str, float] = {}
+_refresh_lock = threading.Lock()
+REFRESH_BACKOFF_S = 900.0  # a refresh that failed (Hub 429, timeout) is not retried on every request
+
+
+def _refresh_stale(model_id: str, revision: str, why: str) -> None:
+    """Queue a background re-extraction of a stale cache entry, at most once
+    per REFRESH_BACKOFF_S per entry. Never raises; the cached copy stays in
+    place until a refresh succeeds."""
+    key = f"{model_id}@{revision}"
+    now = time.time()
+    with _refresh_lock:
+        if now - _refresh_tried.get(key, 0.0) < REFRESH_BACKOFF_S:
+            return
+        if len(_refresh_tried) > 4096:  # bounded: forget the oldest attempts
+            for k in sorted(_refresh_tried, key=_refresh_tried.get)[:2048]:  # type: ignore[arg-type]
+                del _refresh_tried[k]
+        _refresh_tried[key] = now
+
+    def job() -> None:
+        t0 = time.time()
+        try:
+            _run_extraction(model_id, revision, None, refreshing=True, patient=True)
+            log.info("refreshed %s (%s) in %.1fs", model_id, why, time.time() - t0)
+        except Exception as e:  # HTTPException included: nobody is waiting on this
+            log.info("refresh of %s failed, cached copy stays: %s", model_id, getattr(e, "detail", e))
+
+    try:
+        _refresh_pool.submit(job)
+    except RuntimeError:  # interpreter shutting down
+        pass
+
+
 # ------------------------------------------------------------------ warming
 
 
 def warm(model_ids: list[str]) -> None:
-    """Extract (and cache) each id in turn; skips ones already cached. Runs
+    """Extract (and cache) each id in turn; skips ones cached and fresh. Runs
     inside the server process on a thread, or from `modelmap warm`."""
     for mid in model_ids:
-        if cache.has(mid, "main"):
+        stale = cache.has(mid, "main") and cache.staleness(mid, "main") is not None
+        if cache.has(mid, "main") and not stale:
             continue
         t0 = time.time()
         try:
-            _run_extraction(mid, "main", None)
+            _run_extraction(mid, "main", None, refreshing=stale)
             log.info("warmed %s (%.1fs)", mid, time.time() - t0)
         except Exception as e:  # keep going; a bad entry shouldn't stop warming
             log.warning("warm failed for %s: %s", mid, e)
@@ -361,6 +432,9 @@ def health():
         "version": __version__,
         "schema_version": SCHEMA_VERSION,
         "cache_entries": cache.count(),
+        # which transformers this deployment maps with: the one number that
+        # decides whether a brand-new architecture gets a full map
+        "extractor": cache.extractor_stamp(),
         "workers": settings.workers,
         "inflight": len(_inflight),
         "allow_local": settings.allow_local,
@@ -437,6 +511,11 @@ def _graph_bytes(model_id: str, revision: str, refresh: bool, token: str | None,
     if token is None and not refresh and not is_local(model_id):
         raw = cache.get_bytes(model_id, revision)
         if raw is not None:
+            # stale-while-revalidate: this visitor gets the cached map now, the
+            # next one gets whatever a background re-extraction made of it
+            why = cache.staleness(model_id, revision)
+            if why is not None:
+                _refresh_stale(model_id, revision, why)
             return raw, True
     ok, retry = _limiter.allow(_client_key(request))
     if not ok:

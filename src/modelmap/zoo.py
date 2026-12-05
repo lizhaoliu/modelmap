@@ -207,7 +207,7 @@ def catalog() -> list[dict[str, Any]]:
         if n == _cat["count"] and time.time() - _cat["ts"] < _TTL_S:
             return _cat["entries"]
     best: dict[tuple, tuple[int, dict[str, Any]]] = {}
-    for p in sorted(cache.cache_dir().glob("*.json.gz")):
+    for p in cache.entries():
         try:
             import gzip
             import json

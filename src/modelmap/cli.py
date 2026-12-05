@@ -210,18 +210,31 @@ def _load(model_id: str, *, token: str | None = None, refresh: bool = False, rev
     from modelmap.ids import is_local
 
     model_id = _norm_id(model_id)
+    cached = None
     if not refresh and token is None and not is_local(model_id):
         raw = cache.get_bytes(model_id, revision)
         if raw is not None:
-            return json.loads(gzip.decompress(raw))
+            cached = json.loads(gzip.decompress(raw))
+            if cache.staleness(model_id, revision) is None:
+                return cached
     from modelmap.extract import extract_graph
 
-    g = extract_graph(
-        model_id, revision=revision, token=token, trust_remote_code=trust_remote_code,
-        seq_len=seq_len, allow_local=True,
-    )
+    try:
+        g = extract_graph(
+            model_id, revision=revision, token=token, trust_remote_code=trust_remote_code,
+            seq_len=seq_len, allow_local=True,
+        )
+    except Exception as e:
+        if cached is None:
+            raise
+        # a stale cached map beats no map (offline, Hub rate limit…)
+        print(f"modelmap: could not refresh {model_id} ({type(e).__name__}); using the cached copy", file=sys.stderr)
+        return cached
     doc = g.to_json_dict()
     if token is None and not is_local(model_id) and not trust_remote_code:
+        if cached is not None and cache.is_downgrade(model_id, revision, doc):
+            cache.touch(model_id, revision)
+            return cached
         cache.put(model_id, revision, doc)
     return doc
 

@@ -54,14 +54,25 @@ def get_doc(model_id: str) -> dict:
     model_id = model_id.strip()
     if _REMOTE:
         return _remote_get(f"/api/graph/{model_id}")
+    cached = None
     if not is_local(model_id):
         raw = cache.get_bytes(model_id, "main")
         if raw is not None:
-            return json.loads(gzip.decompress(raw))
+            cached = json.loads(gzip.decompress(raw))
+            if cache.staleness(model_id, "main") is None:
+                return cached
     from modelmap.extract import extract_graph
 
-    doc = extract_graph(model_id, allow_local=True).to_json_dict()
+    try:
+        doc = extract_graph(model_id, allow_local=True).to_json_dict()
+    except Exception:
+        if cached is None:
+            raise
+        return cached  # stale beats nothing (offline, Hub rate limit…)
     if not is_local(model_id):
+        if cached is not None and cache.is_downgrade(model_id, "main", doc):
+            cache.touch(model_id, "main")
+            return cached
         cache.put(model_id, "main", doc)
     return doc
 

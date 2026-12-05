@@ -445,3 +445,178 @@ def test_fail_fast_hub_429_maps_to_503_with_its_wait(monkeypatch, tmp_path):
     assert "rate-limiting" in r.json()["detail"] and "281 s" in r.json()["detail"]
     assert time.time() - t0 < 5
     pool.shutdown(wait=False)
+
+
+# ------------------------------------------------- cache freshness / refresh
+
+
+def _age(model_id: str, **changes) -> None:
+    """Rewrite a cached entry's sidecar (as if it had been written long ago,
+    or by another extractor)."""
+    mp = cache._meta_path(model_id, "main")
+    meta = json.loads(mp.read_text())
+    meta.update(changes)
+    mp.write_text(json.dumps(meta))
+
+
+def test_staleness_rules(monkeypatch, tmp_path):
+    monkeypatch.setenv("MODELMAP_CACHE", str(tmp_path))
+    monkeypatch.delenv("MODELMAP_CACHE_TTL_DAYS", raising=False)
+    assert cache.staleness("o/absent", "main") is None  # a miss is not staleness
+
+    cache.put("o/full", "main", _doc("o/full"))
+    assert cache.staleness("o/full", "main") is None
+    # a full map survives an extractor upgrade…
+    _age("o/full", extractor={"modelmap": "0.1.0", "transformers": "5.0.0"})
+    assert cache.staleness("o/full", "main") is None
+    # …but not the TTL ("main" moves)
+    _age("o/full", cached_at=time.time() - 31 * 86400)
+    assert "days ago" in cache.staleness("o/full", "main")
+    monkeypatch.setenv("MODELMAP_CACHE_TTL_DAYS", "0")  # 0 = never age out
+    assert cache.staleness("o/full", "main") is None
+    monkeypatch.delenv("MODELMAP_CACHE_TTL_DAYS")
+
+    # a fallback view is retried as soon as the extractor changes, and daily
+    cache.put("o/weights", "main", {**_doc("o/weights"), "fidelity": "weights"})
+    assert cache.staleness("o/weights", "main") is None
+    _age("o/weights", cached_at=time.time() - 25 * 3600)
+    assert "weights view cached" in cache.staleness("o/weights", "main")
+    _age("o/weights", cached_at=time.time(), extractor={"modelmap": "0.6.0", "transformers": "5.16.1"})
+    assert "5.16.1" in cache.staleness("o/weights", "main")
+
+    # an entry from before sidecars carried a stamp: unknown extractor, file mtime as its age
+    cache._meta_path("o/weights", "main").unlink()
+    assert cache.staleness("o/weights", "main") is not None
+    assert "extractor" not in cache.summary("o/weights", "main")
+
+
+def test_stale_entry_is_served_at_once_and_refreshed_behind(client):
+    """Stale-while-revalidate: the visitor gets the cached map immediately;
+    a background extraction replaces it for the next one."""
+    cache.put("o/new-arch", "main", {**_doc("o/new-arch"), "fidelity": "weights"})
+    _age("o/new-arch", extractor={"modelmap": "0.6.0", "transformers": "5.16.1"})
+    server._refresh_tried.clear()
+
+    r = client.get("/api/graph/o/new-arch", headers={"accept-encoding": "identity"})
+    assert r.status_code == 200 and json.loads(r.content)["fidelity"] == "weights"
+    for _ in range(100):  # the refresh lands off the request path
+        if cache.summary("o/new-arch", "main")["fidelity"] == "full":
+            break
+        time.sleep(0.05)
+    assert cache.summary("o/new-arch", "main")["fidelity"] == "full"
+    assert client.calls.count("o/new-arch") == 1
+    r = client.get("/api/graph/o/new-arch", headers={"accept-encoding": "identity"})
+    assert json.loads(r.content)["fidelity"] == "full"
+    assert client.calls.count("o/new-arch") == 1  # fresh now: no further extraction
+
+
+def test_refresh_never_downgrades_and_backs_off(client, monkeypatch):
+    """A refresh that comes back worse (a repo mid-upload, a Hub hiccup) keeps
+    the cached full map and restarts its clock; a failed refresh is not
+    retried on every request."""
+    cache.put("o/solid", "main", _doc("o/solid"))
+    _age("o/solid", cached_at=time.time() - 40 * 86400)
+    before = cache.get_bytes("o/solid", "main")
+    server._refresh_tried.clear()
+
+    def worse(model_id, revision, token, allow_local=False, trust_remote_code=False):
+        client.calls.append(model_id)
+        return {**_doc(model_id), "fidelity": "weights"}
+
+    monkeypatch.setattr(server, "_extract_job", worse)
+    assert client.get("/api/graph/o/solid").status_code == 200
+    for _ in range(100):
+        if cache.staleness("o/solid", "main") is None:
+            break
+        time.sleep(0.05)
+    assert cache.staleness("o/solid", "main") is None  # clock restarted…
+    assert cache.get_bytes("o/solid", "main") == before  # …document untouched
+    assert cache.summary("o/solid", "main")["fidelity"] == "full"
+
+    # a refresh that fails outright: one attempt, then back-off
+    cache.put("o/flaky", "main", _doc("o/flaky"))
+    _age("o/flaky", cached_at=time.time() - 40 * 86400)
+
+    def boom(model_id, revision, token, allow_local=False, trust_remote_code=False):
+        client.calls.append(model_id)
+        raise RuntimeError("429 Too Many Requests: rate limit. Retry after 200 seconds")
+
+    monkeypatch.setattr(server, "_extract_job", boom)
+    for _ in range(3):
+        assert client.get("/api/graph/o/flaky").status_code == 200  # stale copy, every time
+    for _ in range(60):
+        if client.calls.count("o/flaky"):
+            break
+        time.sleep(0.05)
+    time.sleep(0.2)
+    assert client.calls.count("o/flaky") == 1
+    # an explicit ?refresh=1 is the user asking: it does replace, and does fail loudly
+    assert client.get("/api/graph/o/flaky?refresh=1").status_code == 503
+
+
+def test_a_slow_refresh_is_not_a_dead_worker(client, monkeypatch):
+    """Behind the request path there is no deadline: a serverless host
+    throttles the CPU between requests, so a refresh can take minutes of wall
+    clock with nothing wrong — it must neither be abandoned nor cost the pool."""
+    resets = []
+    monkeypatch.setattr(server, "_reset_pool", lambda: resets.append(1))
+    monkeypatch.setattr(server.settings, "extraction_timeout_s", 0.05)
+
+    def slow(model_id, revision, token, allow_local=False, trust_remote_code=False):
+        client.calls.append(model_id)
+        time.sleep(0.4)  # eight "timeouts" long
+        return _doc(model_id)
+
+    monkeypatch.setattr(server, "_extract_job", slow)
+    cache.put("o/frozen", "main", {**_doc("o/frozen"), "fidelity": "weights"})
+    _age("o/frozen", extractor={"modelmap": "0.6.0", "transformers": "5.16.1"})
+    server._refresh_tried.clear()
+
+    assert client.get("/api/graph/o/frozen").status_code == 200  # the stale copy, at once
+    for _ in range(100):
+        if cache.summary("o/frozen", "main")["fidelity"] == "full":
+            break
+        time.sleep(0.05)
+    assert cache.summary("o/frozen", "main")["fidelity"] == "full"
+    assert resets == []
+    # a visitor's own extraction keeps its deadline — and its pool reset
+    assert client.get("/api/graph/o/uncached").status_code == 504
+    assert resets == [1]
+
+
+# ------------------------------------------------------- seed tier (baked gallery)
+
+
+def test_seed_dir_is_read_through_and_never_written(monkeypatch, tmp_path):
+    """MODELMAP_CACHE on a volume that outlives the image, the image's baked
+    gallery as MODELMAP_CACHE_SEED: reads fall through, writes shadow."""
+    seed, live = tmp_path / "baked", tmp_path / "volume"
+    monkeypatch.setenv("MODELMAP_CACHE", str(seed))
+    cache.put("org/baked", "main", {**_doc("org/baked"), "fidelity": "weights"})
+    cache.put("org/both", "main", {**_doc("org/both"), "fidelity": "weights"})
+    baked = sorted(p.name for p in seed.iterdir())
+
+    monkeypatch.setenv("MODELMAP_CACHE", str(live))
+    assert not cache.has("org/baked", "main")  # no seed configured: a plain miss
+    monkeypatch.setenv("MODELMAP_CACHE_SEED", str(seed))
+    assert cache.has("org/baked", "main")
+    assert cache.get("org/baked", "main")["model_id"] == "org/baked"
+    assert cache.summary("org/baked", "main")["fidelity"] == "weights"
+    assert cache.count() == 2 and not cache.has("org/absent", "main")
+
+    # a refresh lands in the cache and shadows the seed's copy — sidecar included
+    cache.put("org/both", "main", {**_doc("org/both"), "fidelity": "full"})
+    assert cache.summary("org/both", "main")["fidelity"] == "full"
+    assert cache.get("org/both", "main")["fidelity"] == "full"
+    assert cache.count() == 2  # still one entry per model
+    assert [p.parent.name for p in cache.entries()] == ["baked", "volume"]
+
+    # restarting a seeded entry's clock writes beside the cache, not into the seed
+    cache.touch("org/baked", "main")
+    assert cache.staleness("org/baked", "main") is None
+    assert sorted(p.name for p in seed.iterdir()) == baked
+    assert all(json.loads(p.read_text())["fidelity"] == "weights" for p in seed.glob("*.meta.json"))
+
+    # pointing the seed at the cache itself is a no-op, not a double count
+    monkeypatch.setenv("MODELMAP_CACHE_SEED", str(live))
+    assert cache.seed_dir() is None
