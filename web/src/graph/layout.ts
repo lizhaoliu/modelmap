@@ -79,9 +79,38 @@ export function stackTitle(total: number, runs: number[] | undefined, loose: num
 }
 
 /** Top levels read left-to-right like the design-doc hero; block internals
- *  stack top-to-bottom so expanded models stay compact. */
-function dirFor(depth: number): 'RIGHT' | 'DOWN' {
+ *  stack top-to-bottom so expanded models stay compact. In a tall canvas (a
+ *  phone, a compare pane) a left-to-right chain is a wide strip fitted into a
+ *  narrow window — a fifth of the screen at unreadable zoom — so there
+ *  everything stacks downward and the map uses the height it has. */
+function dirFor(depth: number, portrait: boolean): 'RIGHT' | 'DOWN' {
+  if (portrait) return 'DOWN'
   return depth <= 2 ? 'RIGHT' : 'DOWN'
+}
+
+/** A long chain of siblings (an interleaved stack opened onto sixteen
+ *  designs, a weights view's flat list of blocks) laid out in one line is a
+ *  strip sixteen boxes long that drags the whole map down to thumbnail zoom.
+ *  Past a handful, ELK folds the chain into rows that roughly match the
+ *  canvas's shape. */
+const WRAP_AFTER = 7
+function wrapOpts(children: number, portrait: boolean): Record<string, string> {
+  if (children <= WRAP_AFTER) return {}
+  return {
+    'elk.layered.wrapping.strategy': 'MULTI_EDGE',
+    'elk.layered.wrapping.additionalEdgeSpacing': '18',
+    'elk.aspectRatio': portrait ? '0.75' : '1.7',
+  }
+}
+
+/** A canvas this much taller than wide gets the top-to-bottom layout. The
+ *  two thresholds make a band where the current orientation is kept, so
+ *  dragging a window edge across the boundary does not flip the map back
+ *  and forth. */
+export function isPortrait(width: number, height: number, current = false): boolean {
+  if (!width || !height) return current
+  const ratio = width / height
+  return current ? ratio < 1.05 : ratio < 0.9
 }
 
 /** One ELK instance, running in a Web Worker so layout of large expansions
@@ -120,7 +149,9 @@ export async function layoutGraph(
   doc: GraphDoc,
   index: GraphIndex,
   expanded: Set<string>,
+  opts: { portrait?: boolean } = {},
 ): Promise<{ nodes: MMNode[]; edges: Edge[]; positions: Record<string, Rect> }> {
+  const portrait = opts.portrait ?? false
   const edgesByParent = new Map<string, { src: string; dst: string; kind?: 'flow' | 'aux' }[]>()
   for (const e of doc.edges) {
     const parent = index.byId.get(e.src)?.parent
@@ -152,8 +183,9 @@ export async function layoutGraph(
       id: n.id,
       layoutOptions: {
         ...BASE_OPTS,
-        'elk.direction': dirFor(n.depth + 1),
+        'elk.direction': dirFor(n.depth + 1, portrait),
         'elk.padding': '[top=46.0,left=16.0,bottom=16.0,right=16.0]',
+        ...wrapOpts(kids.length, portrait),
       },
       children: kids.map(build),
       edges: elkEdgesFor(n.id),
@@ -163,7 +195,7 @@ export async function layoutGraph(
   const topLevel = index.children.get('') ?? []
   const root: ElkShape = {
     id: '__root__',
-    layoutOptions: { ...BASE_OPTS, 'elk.direction': dirFor(0) },
+    layoutOptions: { ...BASE_OPTS, 'elk.direction': dirFor(0, portrait), ...wrapOpts(topLevel.length, portrait) },
     children: topLevel.map(build),
     edges: elkEdgesFor(''),
   }
@@ -188,7 +220,7 @@ export async function layoutGraph(
       if (!g) continue
       const kids = s.children ?? []
       const isExpanded = kids.length > 0
-      const childDir: 'h' | 'v' = dirFor(g.depth + 1) === 'RIGHT' ? 'h' : 'v'
+      const childDir: 'h' | 'v' = dirFor(g.depth + 1, portrait) === 'RIGHT' ? 'h' : 'v'
       const absX = offX + (s.x ?? 0)
       const absY = offY + (s.y ?? 0)
       positions[s.id] = { x: absX, y: absY, w: s.width ?? 0, h: s.height ?? 0 }
@@ -217,7 +249,7 @@ export async function layoutGraph(
       walk(kids, s.id, childDir, absX, absY)
     }
   }
-  walk(laid.children ?? [], undefined, 'h')
+  walk(laid.children ?? [], undefined, dirFor(0, portrait) === 'RIGHT' ? 'h' : 'v')
   for (const e of laid.edges ?? [])
     edges.push(mkEdge(e.id, e.sources[0], e.targets[0], auxIds.has(e.id), edgeWidth(index, e.sources[0])))
 

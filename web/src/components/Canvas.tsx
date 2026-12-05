@@ -14,7 +14,7 @@ import { buildFlowScript } from '../flow/beats'
 import { useFlowEngine } from '../flow/engine'
 import { useFlowStore } from '../flow/flowStore'
 import { useLiveStore } from '../live/liveStore'
-import { layoutGraph, type MMNode, type Rect } from '../graph/layout'
+import { isPortrait, layoutGraph, type MMNode, type Rect } from '../graph/layout'
 import { edgeTypes } from '../graph/edges'
 import { nodeTypes } from '../graph/nodes'
 import { useViewStore } from '../graph/viewStore'
@@ -104,6 +104,22 @@ export function Canvas({
   const mobile = useIsMobile()
   const pulseRef = useRef<HTMLDivElement | null>(null)
 
+  // the layout follows the canvas's own shape (not the window's: a compare
+  // pane is tall inside a wide window). null until the canvas is measured —
+  // laying out before that would draw one orientation and then flip.
+  const wrapRef = useRef<HTMLDivElement | null>(null)
+  const [portrait, setPortrait] = useState<boolean | null>(null)
+  const lastPortrait = useRef<boolean | null>(null)
+  useEffect(() => {
+    const el = wrapRef.current
+    if (!el) return
+    const measure = () => setPortrait((cur) => isPortrait(el.clientWidth, el.clientHeight, cur ?? false))
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
   const flowActive = useFlowStore((s) => s.active)
   const script = useMemo(
     () => (doc && index ? buildFlowScript(doc, index, expanded) : { beats: [], total: 0 }),
@@ -117,7 +133,6 @@ export function Canvas({
   const beatIdx = useFlowStore((s) => s.beatIdx)
   const follow = useFlowStore((s) => s.follow)
   const { getViewport, setCenter } = useReactFlow()
-  const wrapRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     if (!flowActive || !follow) return
     const b = script.beats[beatIdx]
@@ -166,7 +181,9 @@ export function Canvas({
     const tops = view.nodes
       .filter((n) => !n.parentId || (n.parentId && !view.nodes.find((m) => m.id === n.parentId)?.parentId))
       .filter((n) => view.positions[n.id])
-      .sort((a, b) => view.positions[a.id].x - view.positions[b.id].x)
+      .sort((a, b) =>
+        portrait ? view.positions[a.id].y - view.positions[b.id].y : view.positions[a.id].x - view.positions[b.id].x,
+      )
       .slice(0, 14)
     const timers = tops.map((n, i) =>
       setTimeout(() => {
@@ -195,13 +212,17 @@ export function Canvas({
   }, [playing, setToast])
 
   useEffect(() => {
-    if (!doc || !index) return
+    if (!doc || !index || portrait === null) return
     let alive = true
-    layoutGraph(doc, index, expanded).then((v) => {
+    layoutGraph(doc, index, expanded, { portrait }).then((v) => {
       if (!alive) return
       setView(v)
       if (primary) useViewStore.getState().set(v)
-      if (lastModel.current !== doc.model_id) {
+      const turned = lastPortrait.current !== null && lastPortrait.current !== portrait
+      lastPortrait.current = portrait
+      if (lastModel.current !== doc.model_id || turned) {
+        // a new model, or the same one re-laid for a canvas that changed
+        // shape (rotated phone, resized window): frame the whole map again
         lastModel.current = doc.model_id
         requestAnimationFrame(() => fitView({ padding: pad }))
       } else if (lastExpanded && v.positions[lastExpanded]) {
@@ -216,7 +237,7 @@ export function Canvas({
     return () => {
       alive = false
     }
-  }, [doc, index, expanded, fitView, fitBounds, lastExpanded, clearLastExpanded, pad, primary])
+  }, [doc, index, expanded, portrait, fitView, fitBounds, lastExpanded, clearLastExpanded, pad, primary])
 
   const nodes = useMemo(() => {
     // ancestors of the selection get a strengthened border — the trail
@@ -291,7 +312,8 @@ export function Canvas({
         elementsSelectable
       >
         <Background variant={BackgroundVariant.Dots} gap={26} size={1.2} className="mm-bg" />
-        {!mobile && <MiniMap
+        {/* a tall pane (compare side, narrow window) has no corner to spare for a minimap */}
+        {!mobile && !portrait && <MiniMap
           pannable
           zoomable
           className="mm-minimap"

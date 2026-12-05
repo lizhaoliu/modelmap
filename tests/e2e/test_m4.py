@@ -1,7 +1,7 @@
 """M4 acceptance: gallery landing, treemap, micro-views, help, token, toast, render budget."""
 from playwright.sync_api import sync_playwright
 
-from _common import BASE, SHOTS, check, finish
+from _common import BASE, SHOTS, check, finish, open_util
 
 with sync_playwright() as p:
     b = p.chromium.launch(headless=True)
@@ -41,7 +41,10 @@ with sync_playwright() as p:
     page.screenshot(path=f"{SHOTS}/m4-2-treemap.png")
 
     # token popover
-    page.locator(".mm-topbar .mm-btn", has_text="token").click()
+    check("utilities fold into one menu at laptop width, nothing is clipped",
+          page.locator(".mm-btn-more").is_visible()
+          and page.evaluate("document.querySelector('.mm-topbar').scrollWidth <= document.documentElement.clientWidth"))
+    open_util(page, "token")
     check("token popover opens", page.locator(".mm-pop input").count() == 1)
     page.keyboard.press("Escape")
 

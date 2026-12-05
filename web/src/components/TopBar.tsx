@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { getToken, gotoCompare, gotoModel } from '../api'
 import { useCompareStore } from '../compare/compareStore'
 import { urlCompare } from '../App'
@@ -34,6 +34,8 @@ export function TopBar() {
   const [tokenOpen, setTokenOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const [cmpOpen, setCmpOpen] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const utilsRef = useRef<HTMLSpanElement>(null)
   const cmpIds = useCompareStore((s) => s.ids)
   const inCompare = urlCompare() != null && cmpIds != null
   const setToast = useStore((s) => s.setToast)
@@ -48,6 +50,18 @@ export function TopBar() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
+
+  useEffect(() => {
+    if (!moreOpen) return
+    const onDown = (e: MouseEvent) => !utilsRef.current?.contains(e.target as globalThis.Node) && setMoreOpen(false)
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setMoreOpen(false)
+    document.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [moreOpen])
 
   const cycleTheme = () => {
     const next: Theme = theme === 'dark' ? 'light' : theme === 'light' ? 'system' : 'dark'
@@ -163,7 +177,11 @@ export function TopBar() {
           <ExportMenu />
         </>
       )}
-      <span className="mm-topbar-rel">
+      {/* Site-wide utilities. On a wide screen they sit inline; below that they
+          fold into one "⋯" menu, so a long model id or a GGUF variant picker
+          never pushes them off the edge of the bar (which is what used to
+          happen, silently, from 1280 to 1680 px). */}
+      <span className="mm-topbar-rel mm-topbar-utils" ref={utilsRef}>
         <button
           className={`mm-btn mm-btn-token ${getToken() ? 'is-on' : ''}`}
           onClick={() => setTokenOpen((v) => !v)}
@@ -172,26 +190,52 @@ export function TopBar() {
         >
           token
         </button>
+        <button className="mm-btn mm-btn-theme" onClick={cycleTheme} title="Theme">
+          {theme === 'system' ? 'auto' : theme}
+        </button>
+        <a
+          className="mm-btn mm-btn-gh"
+          href="https://github.com/lizhaoliu/modelmap"
+          target="_blank"
+          rel="noreferrer"
+          title="Source on GitHub (MIT)"
+          aria-label="GitHub repository"
+        >
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+          </svg>
+        </a>
+        <button className="mm-btn mm-btn-help" onClick={() => setHelpOpen(true)} title="Shortcuts (?)" aria-label="Help">
+          ?
+        </button>
+        <button
+          className={`mm-btn mm-btn-more ${moreOpen ? 'is-on' : ''} ${getToken() ? 'has-token' : ''}`}
+          onClick={() => { setMoreOpen((v) => !v); setTokenOpen(false) }}
+          title="Token, theme, shortcuts, source"
+          aria-label="More"
+          aria-haspopup="menu"
+          aria-expanded={moreOpen}
+        >
+          ⋯
+        </button>
+        {moreOpen && (
+          <div className="mm-pop mm-export-pop mm-more-pop" role="menu">
+            <button role="menuitem" onClick={() => { setMoreOpen(false); setTokenOpen(true) }}>
+              Hugging Face token <span className="mm-dim">{getToken() ? 'set ✓' : 'gated / private repos'}</span>
+            </button>
+            <button role="menuitem" onClick={cycleTheme}>
+              theme <span className="mm-dim">{theme === 'system' ? 'auto' : theme}</span>
+            </button>
+            <button role="menuitem" onClick={() => { setMoreOpen(false); setHelpOpen(true) }}>
+              keyboard shortcuts <span className="mm-dim">?</span>
+            </button>
+            <a role="menuitem" href="https://github.com/lizhaoliu/modelmap" target="_blank" rel="noreferrer" onClick={() => setMoreOpen(false)}>
+              source on GitHub <span className="mm-dim">MIT</span>
+            </a>
+          </div>
+        )}
         {tokenOpen && <TokenPopover onClose={() => setTokenOpen(false)} />}
       </span>
-      <button className="mm-btn mm-btn-theme" onClick={cycleTheme} title="Theme">
-        {theme === 'system' ? 'auto' : theme}
-      </button>
-      <a
-        className="mm-btn mm-btn-gh"
-        href="https://github.com/lizhaoliu/modelmap"
-        target="_blank"
-        rel="noreferrer"
-        title="Source on GitHub (MIT)"
-        aria-label="GitHub repository"
-      >
-        <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
-          <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
-        </svg>
-      </a>
-      <button className="mm-btn mm-btn-help" onClick={() => setHelpOpen(true)} title="Shortcuts (?)" aria-label="Help">
-        ?
-      </button>
       {helpOpen && <HelpOverlay onClose={() => setHelpOpen(false)} />}
     </header>
   )
