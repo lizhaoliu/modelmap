@@ -131,7 +131,7 @@ def weights_graph(
             (tname, list(info.shape), str(info.dtype).lower())
             for tname, info in _collect_tensors(model_id, revision, token, notes).items()
         ]
-    tensors = list(tensors)
+    tensors = _unpack_nvfp4(list(tensors), notes)
 
     # "model.layers.0.self_attn.q_proj.weight" → module "…q_proj", tensor "weight"
     mod_weights: dict[str, dict[str, list[int]]] = defaultdict(dict)
@@ -203,6 +203,54 @@ def weights_graph(
         notes=notes,
         **extra,
     )
+
+
+_NVFP4_BLOCK = 16  # values per scale
+_NVFP4_SIDE = ("_scale", "_amax", "_outer_scale_denominator")
+
+
+def _unpack_nvfp4(tensors: list[TensorTriple], notes: list[str]) -> list[TensorTriple]:
+    """NVFP4 exports (TensorRT Model Optimizer) store a quantized weight as
+    packed bytes — two 4-bit values per uint8 — beside a table with one FP8
+    scale per 16 values. Read as stored, a 26.4B model counts 17.9B: half of
+    every packed weight is missing, and the scale tables are counted as
+    parameters. Recognized by that geometry alone (no config needed): the
+    weight gets its real shape back, the format's own side tensors are left
+    out of the map."""
+    by_name = {name: (shape, dtype) for name, shape, dtype in tensors}
+    unpacked: dict[str, list[int]] = {}
+    for name, (shape, dtype) in by_name.items():
+        scale = by_name.get(name + "_scale")
+        if dtype != "u8" or not shape or scale is None:
+            continue
+        s = scale[0]
+        if len(s) == len(shape) and s[:-1] == shape[:-1] and s[-1] * _NVFP4_BLOCK == shape[-1] * 2:
+            unpacked[name] = [*shape[:-1], shape[-1] * 2]
+    if not unpacked:
+        return tensors
+    side = {name + sfx for name in unpacked for sfx in _NVFP4_SIDE}
+    out: list[TensorTriple] = []
+    tables = 0
+    for name, shape, dtype in tensors:
+        if name in unpacked:
+            out.append((name, unpacked[name], "nvfp4"))
+        elif name in side:
+            tables += _numel(shape)
+        else:
+            out.append((name, shape, dtype))
+    notes.append(
+        f"{len(unpacked)} weight tensors are NVFP4-packed (two 4-bit values per stored byte): shapes and "
+        f"parameter counts shown are the unpacked ones; their scale tables ({_fmt_count(tables)} values) "
+        "are part of the format, not parameters"
+    )
+    return out
+
+
+def _fmt_count(n: int) -> str:
+    for unit, div in (("B", 1e9), ("M", 1e6), ("K", 1e3)):
+        if n >= div:
+            return f"{n / div:.3g}{unit}"
+    return str(n)
 
 
 def _classify_name(leaf: str, is_leaf: bool) -> str:

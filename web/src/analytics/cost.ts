@@ -71,6 +71,7 @@ export const DTYPE_BYTES: Record<string, number> = {
   q8_k: 8.5 / 8, iq2_xxs: 2.0625 / 8, iq2_xs: 2.3125 / 8, iq2_s: 2.5 / 8,
   iq3_xxs: 3.0625 / 8, iq3_s: 3.4375 / 8, iq1_s: 1.5625 / 8, iq1_m: 1.75 / 8,
   iq4_nl: 4.5 / 8, iq4_xs: 4.25 / 8, tq1_0: 1.6875 / 8, tq2_0: 2.0625 / 8, mxfp4: 4.25 / 8,
+  nvfp4: 4.5 / 8, // 4-bit values + one FP8 scale per 16
 }
 export function bytesOf(dtype: string | null | undefined, fallback: number): number {
   if (!dtype) return fallback
@@ -80,7 +81,7 @@ export function bytesOf(dtype: string | null | undefined, fallback: number): num
 export function fmtDtype(dtype: string | null | undefined): string {
   if (!dtype) return '—'
   const d = dtype.toLowerCase()
-  if (/^(i?q\d|tq\d|mxfp4)/.test(d)) {
+  if (/^(i?q\d|tq\d|mxfp4|nvfp4)/.test(d)) {
     const b = DTYPE_BYTES[d]
     return `${dtype.toUpperCase()}${b ? ` · ${+(b * 8).toFixed(2)} bpw` : ''}`
   }
