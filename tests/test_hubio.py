@@ -229,3 +229,43 @@ def test_fail_fast_survives_transformers_config_loading(monkeypatch, tmp_path):
         close_session()
     assert hubio.is_rate_limited(ei.value), repr(ei.value)
     assert hubio.hub_rate_limit(ei.value) == 281
+
+
+# ------------------------------------------------ whose token answers a visitor
+
+
+def _hub_headers_in_a_fresh_server(tmp_path, code_before="", **env):
+    """What a just-imported modelmap.server would send the Hub, measured in
+    its own interpreter (the switch is process-wide, and import-time)."""
+    import os
+    import subprocess
+    import sys
+
+    code = code_before + (
+        "import os, modelmap.server\n"
+        "from huggingface_hub.utils import build_hf_headers\n"
+        "print(build_hf_headers().get('authorization'))\n"
+        "print(build_hf_headers(token='hf_explicit').get('authorization'))\n"
+        "print(os.environ.get('HF_HUB_DISABLE_IMPLICIT_TOKEN'))\n"
+    )
+    e = {k: v for k, v in os.environ.items() if k not in ("HF_HUB_DISABLE_IMPLICIT_TOKEN", "MODELMAP_ALLOW_LOCAL", "MODELMAP_HF_TOKEN")}
+    e.update(HF_TOKEN="hf_ambient", MODELMAP_CACHE=str(tmp_path), **env)
+    out = subprocess.run([sys.executable, "-c", code], env=e, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr[-600:]
+    return out.stdout.strip().splitlines()[-3:]
+
+
+def test_a_hosted_server_does_not_answer_with_the_machines_own_hub_login(tmp_path):
+    """settings.hf_token is "deliberately not read from HF_TOKEN" — but
+    huggingface_hub reads HF_TOKEN (and a saved `hf auth login`) by itself
+    for every call made without a token. A local server on this branch mapped
+    a gated repo that production, with no login, correctly called gated: on a
+    public host that is the operator's gated and private repos, mapped and
+    cached for every visitor."""
+    # hosted (not loopback): the ambient login is not sent, an explicit token still is,
+    # and the environment says so to every worker spawned later
+    assert _hub_headers_in_a_fresh_server(tmp_path) == ["None", "Bearer hf_explicit", "1"]
+    # …whichever of the two was imported first
+    assert _hub_headers_in_a_fresh_server(tmp_path, code_before="import huggingface_hub.constants\n")[0] == "None"
+    # local mode — loopback, the machine's owner: the login works, as it does for the CLI
+    assert _hub_headers_in_a_fresh_server(tmp_path, MODELMAP_ALLOW_LOCAL="1") == ["Bearer hf_ambient", "Bearer hf_explicit", "None"]
