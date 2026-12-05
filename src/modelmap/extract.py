@@ -477,6 +477,12 @@ def _quant_label(config) -> str | None:
         return "f8_e4m3"
     if method == "mxfp4":
         return "mxfp4"
+    if method == "modelopt":  # NVIDIA TensorRT Model Optimizer exports
+        algo = str(q.get("quant_algo") or "").lower()
+        if "nvfp4" in algo:
+            return "nvfp4"
+        if "fp8" in algo:
+            return "f8_e4m3"
     if method == "compressed-tensors":
         groups = q.get("config_groups") or {}
         g0 = next(iter(groups.values()), {}) if isinstance(groups, dict) else {}
@@ -548,6 +554,10 @@ def _apply_dtypes(src: Source, revision, token, config, nodes, notes) -> bool:
         main_leaf = "weight" if "weight" in leaves else max(leaves, key=lambda k: leaves[k][1])
         main_dtype = leaves[main_leaf][0]
         packed = any(k in leaves for k in _PACKED) or main_dtype in ("i32", "u8", "i8", "f8_e4m3", "f8_e5m2")
+        # an NVFP4 export is mixed: only its byte-packed tensors are 4-bit, the
+        # layers it left in FP8 (and everything in bf16) are what they say
+        if qlabel == "nvfp4" and main_dtype != "u8":
+            packed = False
         if qlabel and packed:
             dtype_by_module[mod] = expert_label if expert_label and re.search(r"(^|\.)experts(\.|$)", mod) and "shared" not in mod else qlabel
             quantized += 1

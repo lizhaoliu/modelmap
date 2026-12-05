@@ -192,3 +192,48 @@ def test_rate_limited_listing_surfaces_the_rate_limit(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="429"):
         extract_graph("o/limited")
+
+
+# ------------------------------------------------------------ packed quantization
+
+
+def test_nvfp4_packed_weights_count_their_real_parameters():
+    """NVFP4 exports store two 4-bit values per byte beside one FP8 scale per
+    16 values. Counted as stored, thinkingmachines/Inkling-2-Mini (26.4B) read
+    17.9B: half of every packed weight missing, the scale tables counted in."""
+    tensors = [
+        ("layers.0.mlp.experts.w13_weight", [4, 8, 16], "u8"),  # really [4, 8, 32]
+        ("layers.0.mlp.experts.w13_weight_scale", [4, 8, 2], "f8_e4m3"),
+        ("layers.0.mlp.experts.w13_weight_amax", [4], "f32"),
+        ("layers.0.mlp.experts.w13_weight_outer_scale_denominator", [1], "f32"),
+        ("layers.0.attn.q.weight", [8, 8], "bf16"),
+        # a layer the export left in FP8: real elements; its per-expert scale is not a block table
+        ("layers.1.mlp.experts.w13_weight", [4, 8, 32], "f8_e4m3"),
+        ("layers.1.mlp.experts.w13_weight_scale", [4, 1, 1], "f8_e4m3"),
+        # bytes that are just bytes
+        ("layers.0.lookup.table", [16], "u8"),
+    ]
+    g = weights_view.weights_graph("o/nvfp4", tensors=tensors)
+    by = {n.id: n for n in g.nodes}
+    packed = by["layers.0.mlp.experts"]
+    assert packed.weight_shapes == {"w13_weight": [4, 8, 32]}  # unpacked, side tensors gone
+    assert packed.dtype == "nvfp4" and packed.params == 4 * 8 * 32
+    fp8 = by["layers.1.mlp.experts"]
+    assert fp8.dtype == "f8_e4m3" and fp8.weight_shapes["w13_weight"] == [4, 8, 32]
+    assert fp8.params == 4 * 8 * 32 + 4  # untouched, scale and all
+    assert by["layers.0.lookup"].dtype == "u8" and by["layers.0.lookup"].params == 16
+    assert g.params_total == 1024 + 64 + 1028 + 16
+    assert any("NVFP4-packed" in n and "1 weight tensors" in n for n in g.notes)
+    # nothing to unpack: no note, nothing changed
+    plain = weights_view.weights_graph("o/plain", tensors=tensors[4:])
+    assert not any("NVFP4" in n for n in plain.notes) and plain.params_total == 64 + 1028 + 16
+
+
+def test_modelopt_nvfp4_is_priced_at_its_real_width():
+    from modelmap.analytics import DTYPE_BYTES
+    from modelmap.extract import _quant_label
+
+    cfg = SimpleNamespace(quantization_config={"quant_method": "modelopt", "quant_algo": "NVFP4"})
+    assert _quant_label(cfg) == "nvfp4"
+    assert DTYPE_BYTES["nvfp4"] == 4.5 / 8  # 4 bits + one 8-bit scale per 16 values
+    assert _quant_label(SimpleNamespace(quantization_config={"quant_method": "modelopt", "quant_algo": "FP8"})) == "f8_e4m3"

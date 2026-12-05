@@ -37,6 +37,8 @@ DTYPE_BYTES: dict[str, float] = {
     "iq3_xxs": 3.0625 / 8, "iq3_s": 3.4375 / 8, "iq1_s": 1.5625 / 8, "iq1_m": 1.75 / 8,
     "iq4_nl": 4.5 / 8, "iq4_xs": 4.25 / 8, "tq1_0": 1.6875 / 8, "tq2_0": 2.0625 / 8,
     "mxfp4": 4.25 / 8,
+    # NVFP4 (TensorRT Model Optimizer): 4-bit values plus one FP8 scale per 16
+    "nvfp4": 4.5 / 8,
 }
 
 # what-if dtype choices (activations, and weights whose stored dtype is unknown)
