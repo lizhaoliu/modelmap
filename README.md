@@ -165,7 +165,7 @@ docker compose up --build
 - [x] M17 — takeaways: derived architecture insights on compare, zoo lineages, diff, API and MCP; per-model recipe
 - [x] M18 — node finder (`/`), revealing deep links, double-click-to-open fixed, VLM cost fix (text_config)
 - [x] M19 — first impressions: gated repos say the fix, pasted URLs / ollama ids normalize, honest fallback banners, Hub-429 hardening, daily trending canary
-- [ ] M20 — staying current (0.7.0, written; deploy pending): transformers 5.26, canary coverage + weekly re-lock, a cache that knows what produced it, workers that survive a quiet minute, a first view that opens a block and fits the screen
+- [x] M20 — staying current (0.7.0): transformers 5.26, canary coverage + weekly re-lock, a cache that knows what produced it, workers that survive a quiet minute, a first view that opens a block and fits the screen
 - [x] Deployed on Google Cloud Run (free tier) at https://modelmap.cc; see DEPLOY.md
 
 ## Development
