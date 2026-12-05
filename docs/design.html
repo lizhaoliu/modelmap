@@ -411,6 +411,7 @@ footer {
     <li><a href="#m17"><span class="no">27</span>M17 · Takeaways</a></li>
     <li><a href="#m18"><span class="no">28</span>M18 · Finding things</a></li>
     <li><a href="#m19"><span class="no">29</span>M19 · First impressions</a></li>
+    <li><a href="#m20"><span class="no">30</span>M20 · Staying current</a></li>
   </ul>
 </section>
 
@@ -895,6 +896,11 @@ footer {
       <p>Gated repos say the fix, pasted URLs/ollama ids/typographic dashes normalize, honest fallback banners, subfolder safetensors, Hub-429 hardening + opt-in server token, transformers 5.16, daily trending canary (§29).</p>
       <p class="accept">accepts when <b>every failed real-user request from the week's traffic log resolves or explains itself</b>.</p>
     </div></div>
+    <div class="ms"><div class="tag">M20</div><div>
+      <h3>Staying current</h3>
+      <p>transformers 5.26 on huggingface_hub 2.x, canary coverage with reasons, a weekly bump PR, a cache that knows what produced it, workers that survive a quiet minute, a first view that opens a block and fits the screen it is on (§30). Not yet deployed.</p>
+      <p class="accept">accepts when <b>the canary reports coverage and its reasons, and a phone opens Qwen3-8B at reading size</b>.</p>
+    </div></div>
   </div>
 </section>
 
@@ -1249,8 +1255,25 @@ footer {
   <p class="accept">accepts when <b>a gated repo answers with the license fix, <code>hf.co/owner/name:Q4</code> loads, and the canary run has zero FAIL buckets</b>.</p>
 </section>
 
+<section id="m20">
+  <span class="eyebrow"><span class="no">30</span> M20 · Staying current</span>
+  <h2>A map of last quarter's architectures is a weights view</h2>
+  <p>Thirty days of request logs (181 clients, 92 models) and one canary run reframed "model compatibility": production answered every trending model without a single FAIL — and gave a real map to 3 of the 18 it could have mapped. The canary was green the whole time. Of 43 failed requests in the month, 32 were the Hub rate-limiting the shared egress IP.</p>
+  <ul>
+    <li><strong>The pin was ten releases old.</strong> transformers 5.16.1 → 5.26.0 takes the same day's trending list from 3 of 18 to 8 of 17 real maps; 22 of the 23 curated gallery and zoo models come out with the same summary (DeepSeek-V4-Flash gains 40 trace steps). The upgrade drags in huggingface_hub 2.x, whose client is <code>httpx2</code>: the fail-fast-on-429 hook and its retryable-error list are ported through one seam, <code>hubio.hub_httpx()</code>.</li>
+    <li><strong>Green is not the same as useful.</strong> The canary now reports <em>coverage</em> — (full + structural) over everything mappable — with a table of why each fallback happened, read off the notes the extractor already writes (unknown model type, custom code, GGUF architecture, no config). <code>--min-coverage 0.25</code> turns a quiet slide into a red run. A weekly workflow re-locks the Hub libraries, runs the suite, runs the canary against production and against a server on the new lock, and opens a pull request whose body is that comparison (an issue with a link, where the repository does not let Actions open pull requests). It never deploys.</li>
+    <li><strong>A cache entry is a claim about an extractor.</strong> Each sidecar records the modelmap and transformers versions that produced it. A fallback view from an older extractor, or older than a day, is re-extracted behind the next request for it; full maps age out after <code>MODELMAP_CACHE_TTL_DAYS</code>. The stale copy is served meanwhile, a refresh never replaces a better map with a worse one, and an entry is refreshed at most once per fifteen minutes. Behind the request path there is no deadline: Cloud Run throttles the CPU between requests, so a refresh can sit frozen for minutes with nothing wrong, and a wall-clock timeout would have reset the pool under it. That makes it safe to keep the cache on a volume that outlives the image; <code>MODELMAP_CACHE_SEED</code> keeps the baked gallery readable underneath it.</li>
+    <li><strong>The murderer was the idle timer.</strong> <code>PR_SET_PDEATHSIG</code> is delivered when the <em>thread</em> that forked the child exits. The pool forks from whichever request thread calls <code>submit()</code>; AnyIO retires those after ten idle seconds. So every quiet spell SIGKILLed a warm 350 MB worker, the next request paid a cold start, and one that raced the kill was told the model "exceeded the worker's memory limit". Eight broken pools in one test session, none after: workers now watch the pipe multiprocessing holds to the parent <em>process</em>.</li>
+    <li><strong>A vision projector is not a quantization.</strong> <code>mmproj-*.gguf</code> files were offered as variants, and a repo whose only other files were sharded mapped a 0.46B CLIP as the model. Companion files are set aside and named in a note (Ternary-Bonsai-2.5-27B-GGUF: 27.32B).</li>
+    <li><strong>The first view answers "what is in a block".</strong> The main stack opens onto its dominant design when that stays a glance (≤ 2 designs, ≤ 12 parts; Qwen3-8B: 11 nodes at zoom 1.07) — an interleaved stack of many designs stays closed. Every node carries a bar for its share of the parameters. The replay walks an opened block once at reading speed, then counts the remaining layers on the block as one beat each, instead of 144 beats in eight seconds.</li>
+    <li><strong>The layout follows the canvas.</strong> A pane taller than wide lays out top-to-bottom (phone: zoom 0.2–0.3 → 0.86; compare panes: ~0.45 → 1.21), chains longer than seven siblings fold into rows with the row break drawn on the perpendicular sides, and the minimap leaves tall panes. The top bar no longer clips: utilities fold into one menu below 1800 px and the lens strip becomes a select below 1320 px (12 overflowing cases across 13 widths × 4 models → 0).</li>
+  </ul>
+  <p>Left open, in the canary's own words for what remains: GGUF repos of architectures transformers' GGUF table does not list (resolve the base model's config instead), repos that need their own code, and repos with no transformers config at all (diffusion, TTS).</p>
+  <p class="accept">accepts when <b>the canary prints a coverage line with its reasons, a second deploy does not re-extract what the first one cached, and a phone opens Qwen3-8B with the block's parts readable</b>.</p>
+</section>
+
 <footer>
-  modelmap · design doc v1.7 · M1–M19 shipped
+  modelmap · design doc v1.7 · M1–M19 shipped · M20 written, not yet deployed
 </footer>
 
 </div>

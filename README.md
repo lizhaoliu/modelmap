@@ -44,7 +44,10 @@ docker compose up --build
 
 - **Explore mode** — a zoomable, collapsible map of the module tree. Repeated layers collapse
   into stacks (`decoder block ×36`, `experts ×128`) so a 235B MoE opens as ~10 nodes — including
-  interleaved designs (DeepSeek-V4's alternating attention layers collapse into `×43 — 2 repeated designs`). Click any
+  interleaved designs (DeepSeek-V4's alternating attention layers collapse into `×43 — 2 repeated designs`). The
+  first view already has one block of the main stack open (attention, MLP and norms on screen without a click),
+  every node carries a bar for its share of the parameters, and the layout follows the canvas: left-to-right on a
+  wide screen, top-to-bottom on a phone or in a compare pane, long chains folded into rows. Click any
   node for class, params (absolute + share), dtype, weight shapes with inline dim labels
   (`[151936 vocab × 4096 hidden]`), traced I/O shapes (`[1 batch × 7 seq × 4096 hidden]`), and a
   parameter treemap of its children, the module's own attributes (`in_features`, `eps`, kernel…)
@@ -159,6 +162,8 @@ docker compose up --build
 - [x] M16 — the planner on the map: vram lens, weight-precision toggle (UI · CLI · API · MCP), "will it fit on <GPU>?" landing
 - [x] M17 — takeaways: derived architecture insights on compare, zoo lineages, diff, API and MCP; per-model recipe
 - [x] M18 — node finder (`/`), revealing deep links, double-click-to-open fixed, VLM cost fix (text_config)
+- [x] M19 — first impressions: gated repos say the fix, pasted URLs / ollama ids normalize, honest fallback banners, Hub-429 hardening, daily trending canary
+- [ ] M20 — staying current (0.7.0, written; deploy pending): transformers 5.26, canary coverage + weekly re-lock, a cache that knows what produced it, workers that survive a quiet minute, a first view that opens a block and fits the screen
 - [x] Deployed on Google Cloud Run (free tier) at https://modelmap.cc; see DEPLOY.md
 
 ## Development
@@ -167,8 +172,9 @@ docker compose up --build
 uv run modelmap serve --port 7860     # API + built SPA
 cd web && npm run dev                 # Vite dev server on :5173, proxies /api
 
-uv run pytest                         # unit tests (collapse, hub retries, server + API, analytics, compare, export, MCP)
-(cd web && npm test)                  # vitest: cost lens, planner, compare alignment on real graph fixtures
+uv run pytest                         # unit tests (collapse, hub retries, server + API + cache, canary, analytics, compare, export, MCP)
+(cd web && npm test)                  # vitest: cost lens, planner, compare alignment, first view + replay on real graph fixtures
+python scripts/canary.py --base http://127.0.0.1:7860   # how much of today's Hub trending gets a real map, and why not
 uv run python tests/e2e/test_explore.py   # browser acceptance suites (need a running server
 uv run python tests/e2e/test_flow.py      # on :7860, playwright, and a Chromium build)
 uv run python tests/e2e/test_m7.py        # export / embed / planner / GGUF / local
@@ -176,6 +182,10 @@ uv run python tests/e2e/test_m9.py        # hero replay, autoplay, camera follow
 uv run python tests/e2e/test_live.py      # ⚡ live: downloads TinyLLama-v0 and runs it (+ head ablation)
 uv run python tests/e2e/test_zoo.py       # catalog, family pages, dropped graph files
 ```
+
+The browser suites assume a warm cache (the gallery, the curated families, a Whisper model): against a
+fresh `MODELMAP_CACHE`, run `modelmap warm` first or expect the zoo/lineage checks to race the extractions.
+Keeping transformers current is automated — see "Staying current with the Hub" in [DEPLOY.md](DEPLOY.md).
 
 Layout: `src/modelmap/` (extractor, server, CLI) · `web/` (React + React Flow + elkjs SPA,
 built into `src/modelmap/web/` and shipped in the wheel) · `tests/` · `docs/design.html`.
