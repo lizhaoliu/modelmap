@@ -91,6 +91,25 @@ MAX_RATE_LIMIT_WAIT_S = 20.0
 _RETRY_AFTER_RE = re.compile(r"retry after (\d+)")
 
 
+def explicit_tokens_only() -> None:
+    """Stop huggingface_hub from sending this machine's own Hub login.
+
+    Every Hub call made without a token falls back to `HF_TOKEN` or the file
+    `hf auth login` wrote. On a laptop that is the point. On a server that
+    answers strangers it means the operator's gated and private repos are
+    mapped for — and cached for — every visitor, by a token nobody chose to
+    give the server. This turns the fallback off for this process and,
+    through the environment, for the workers it spawns; a token passed
+    explicitly (MODELMAP_HF_TOKEN, a request's X-HF-Token) is unaffected."""
+    import os
+    import sys
+
+    os.environ["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"  # read when huggingface_hub is first imported
+    constants = sys.modules.get("huggingface_hub.constants")
+    if constants is not None:  # already imported: the flag is looked up on the module at call time
+        constants.HF_HUB_DISABLE_IMPLICIT_TOKEN = True
+
+
 class HubRateLimited(RuntimeError):
     """The Hub answered 429 and we are not waiting it out in place.
 
