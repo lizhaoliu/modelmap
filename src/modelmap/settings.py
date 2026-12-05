@@ -50,6 +50,8 @@ class Settings:
     # setting this is an explicit opt-in, because gated/private repos this
     # token's account can see become viewable by every visitor of the
     # deployment. Use a fine-grained READ token with no repo access.
+    # (huggingface_hub would pick HF_TOKEN / a saved login up by itself; a
+    # hosted server turns that off — hubio.explicit_tokens_only.)
     # Per-request X-HF-Token headers still take precedence.
     hf_token: str | None = field(default_factory=lambda: os.environ.get("MODELMAP_HF_TOKEN") or None)
 

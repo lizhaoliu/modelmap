@@ -39,11 +39,19 @@ from modelmap.analytics import (
     estimate_throughput, plan_serving, plan_training, summarize,
 )
 from modelmap.gallery import CLASSICS, trending, trending_ids
-from modelmap.hubio import HubRateLimited, hub_rate_limit, is_auth_error, is_rate_limited
+from modelmap.hubio import HubRateLimited, explicit_tokens_only, hub_rate_limit, is_auth_error, is_rate_limited
 from modelmap.ids import is_local, parse_model_id
 from modelmap.ratelimit import RateLimiter
 from modelmap.schema import SCHEMA_VERSION
 from modelmap.settings import settings
+
+# A hosted server answers strangers: a Hub login that happens to live on its
+# machine must not answer for them — MODELMAP_HF_TOKEN is how a deployment is
+# given a token, on purpose. Local mode (loopback: the machine's owner, who
+# may also open local paths) keeps the login, as the CLI does. Done at import
+# so no code path, and no worker spawned later, runs without it.
+if not settings.allow_local:
+    explicit_tokens_only()
 
 log = logging.getLogger(__name__)
 
