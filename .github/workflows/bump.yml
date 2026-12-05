@@ -6,9 +6,11 @@
 # trending coverage with the new lock against what production serves today,
 # and open a PR carrying both numbers. Nothing is merged or deployed here.
 #
-# Needs: Settings → Actions → General → "Allow GitHub Actions to create and
-# approve pull requests". PRs opened with GITHUB_TOKEN do not trigger `ci`,
-# which is why the tests run in this job before the PR exists.
+# The PR needs Settings → Actions → General → "Allow GitHub Actions to create
+# and approve pull requests". Without it the branch is still pushed and an
+# issue carries the same numbers with a one-click link to open the PR by hand
+# — which has one advantage: PRs opened with GITHUB_TOKEN do not trigger `ci`
+# (that is why the tests run in this job first), a PR you open does.
 name: bump
 
 on:
@@ -19,6 +21,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  issues: write
 
 jobs:
   transformers:
@@ -117,4 +120,14 @@ jobs:
           git add uv.lock
           git commit -m "transformers $TF (weekly re-lock)"
           git push origin "$branch"
-          gh pr create --base main --head "$branch" --title "transformers $TF" --body-file "$RUNNER_TEMP/body.md"
+          if ! gh pr create --base main --head "$branch" --title "transformers $TF" --body-file "$RUNNER_TEMP/body.md"; then
+            # this repository does not let Actions open pull requests: leave the
+            # branch, and put the comparison where it will be seen
+            {
+              cat "$RUNNER_TEMP/body.md"
+              echo
+              echo "The branch \`$branch\` is pushed, but this repository does not let GitHub Actions open pull requests."
+              echo "Open one here: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1"
+            } > "$RUNNER_TEMP/issue.md"
+            gh issue create --title "transformers $TF is ready on $branch" --body-file "$RUNNER_TEMP/issue.md"
+          fi
