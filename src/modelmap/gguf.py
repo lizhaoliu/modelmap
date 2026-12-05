@@ -297,13 +297,29 @@ def _stem(filename: str) -> str:
     return _SHARD.sub("", base)
 
 
+# llama.cpp ships a vision-language model as two GGUFs: the language model and
+# a separate multimodal projector ("mmproj-*.gguf": the vision tower + its
+# projector, a few hundred MB). The projector is not a quantization of the
+# model — its own quant token ("mmproj-Q8_0") must never win the default pick.
+_COMPANION = re.compile(r"(?i)(?:^|[-._/ ])mmproj(?:[-._ ]|$)")
+
+
+def companions_of(files: list[str]) -> list[str]:
+    """The repo's multimodal-projector GGUFs (see `_COMPANION`)."""
+    return sorted(f for f in files if f.lower().endswith(".gguf") and _COMPANION.search(f.rsplit("/", 1)[-1]))
+
+
 def variants_of(files: list[str]) -> dict[str, list[str]]:
     """Group a repo's *.gguf files into variants keyed by quant label
     ("Q4_K_M"); shards of one variant group together. Files whose name has
-    no recognizable quant token are keyed by their distinguishing stem."""
+    no recognizable quant token are keyed by their distinguishing stem.
+    Projector files are left out unless they are all the repo holds."""
     ggufs = sorted(f for f in files if f.lower().endswith(".gguf"))
     if not ggufs:
         return {}
+    companions = set(companions_of(ggufs))
+    if len(companions) < len(ggufs):
+        ggufs = [f for f in ggufs if f not in companions]
     by_stem: dict[str, list[str]] = {}
     for f in ggufs:
         by_stem.setdefault(_stem(f), []).append(f)

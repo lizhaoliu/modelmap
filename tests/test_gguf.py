@@ -119,6 +119,30 @@ def test_variants_and_choice():
     assert gguf.variants_of(["model.safetensors"]) == {}
 
 
+def test_projector_ggufs_are_not_model_variants():
+    """A VLM's GGUF repo holds the language model *and* an mmproj file (vision
+    tower + projector). The projector's quant token used to win the default
+    pick — a 27B model opened as a 0.46B CLIP (prism-ml/Ternary-Bonsai-2.5-27B-GGUF)."""
+    files = [
+        "Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf", "Ternary-Bonsai-2.5-27B-PQ2_0.gguf",
+        "Ternary-Bonsai-2.5-27B-Q2_0.gguf",
+        "Ternary-Bonsai-2.5-27B-mmproj-BF16.gguf", "Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf",
+    ]
+    v = gguf.variants_of(files)
+    assert not any("mmproj" in f for fs in v.values() for f in fs)
+    assert "mmproj" not in gguf.choose_variant(v, None).lower()
+    assert gguf.companions_of(files) == [
+        "Ternary-Bonsai-2.5-27B-mmproj-BF16.gguf", "Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf",
+    ]
+    # the usual layout: quants at the root, the projector beside them
+    v = gguf.variants_of(["m-Q4_K_M.gguf", "m-Q8_0.gguf", "mmproj-m-f16.gguf", "sub/mmproj-F32.gguf"])
+    assert set(v) == {"Q4_K_M", "Q8_0"}
+    # a repo that holds only projectors still opens (there is nothing else to show)
+    assert set(gguf.variants_of(["mmproj-model-f16.gguf"])) != set()
+    # "mmproj" inside a longer word is not the marker
+    assert gguf.companions_of(["summproject-Q4_K_M.gguf"]) == []
+
+
 def test_hf_module_mapping_and_dtypes():
     assert gguf.hf_module_for("blk.3.attn_q.weight") == "model.layers.3.self_attn.q_proj"
     assert gguf.hf_module_for("blk.0.ffn_down_exps.weight") == "model.layers.0.mlp.experts"

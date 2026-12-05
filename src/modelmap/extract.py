@@ -269,6 +269,13 @@ def _extract_gguf(
     extra = {"weights_format": "gguf", "variant": label, "variants": list(variants)}
     if len(shards) > 1:
         notes.append(f"{label}: {len(shards)} shards")
+    projectors = [f for f in gguf.companions_of(files) if f not in shards]
+    if projectors:
+        notes.append(
+            f"the repo also ships a vision projector as a separate GGUF ({projectors[0].rsplit('/', 1)[-1]}"
+            + (f" and {len(projectors) - 1} more" if len(projectors) > 1 else "")
+            + ") — this map is the language model"
+        )
     try:
         config, cnotes = gguf.config_from_header(head)
         notes.extend(cnotes)
