@@ -38,9 +38,11 @@ Rule of thumb: **1 GB RAM per worker + 0.5 GB headroom.** A 1 GB box runs
 | `MODELMAP_MAX_INFLIGHT` | `8` | distinct extractions queued+running before `429 Retry-After` |
 | `MODELMAP_RATE_PER_MIN` / `MODELMAP_RATE_BURST` | `20` / `10` | per-client budget for *uncached* extractions and Hub searches (cached hits are never limited) |
 | `MODELMAP_TRUST_PROXY` | `0` | set `1` behind a reverse proxy so `X-Forwarded-For` identifies clients |
-| `MODELMAP_WORKER_MEM_MB` | `4096` | `RLIMIT_AS` (virtual) for each worker; a hostile repo can at worst kill its own worker, and the pool rebuilds itself. Workers are recycled every 64 tasks. Measured peaks: ~0.7 GB (text), ~2.2 GB (27B VLM twin) |
+| `MODELMAP_WORKER_MEM_MB` | `4096` | `RLIMIT_AS` (virtual) for each worker; a hostile repo can at worst kill its own worker, and the pool rebuilds itself. Workers are recycled every 16 tasks, and exit when the server process does (a watcher on the parent process — not `PR_SET_PDEATHSIG`, which is tied to the spawning *thread* and killed warm workers at every quiet spell). Measured peaks: ~0.7 GB (text), ~2.2 GB (27B VLM twin) |
 | `MODELMAP_WARM` | `0` | pre-extract the landing gallery in a background thread on startup |
 | `MODELMAP_CACHE` | `~/.cache/modelmap` (image: `/data/graphs`) | graph cache directory |
+| `MODELMAP_CACHE_SEED` | unset | read-only directory consulted when `MODELMAP_CACHE` misses. Point `MODELMAP_CACHE` at a volume or bucket that outlives the image and set this to the image's baked gallery (`/data/graphs`): reads fall through to it, writes and refreshes only ever land in the cache |
+| `MODELMAP_CACHE_TTL_DAYS` | `30` | how long a cached map is trusted before it is re-extracted behind the next request for it (`0` = never). The stale copy is served meanwhile, and a refresh never replaces a better map with a worse one. Fallback views are looked at again sooner: after 24 h, and at once when the deployment's transformers or modelmap version differs from the one that produced them |
 | `MODELMAP_CACHE_MAX_AGE` | `300` | `Cache-Control: max-age` for cached graphs (a `revision=main` repo can move) |
 | `HF_HOME` | (image: `/data/hf`) | where `config.json` metadata is cached |
 | `HF_TOKEN` | unset | **do not set on a public deployment** — visitors send their own token per request (`X-HF-Token`), which bypasses the shared cache in both directions |
@@ -134,6 +136,70 @@ throttled between requests — which is why the Dockerfile bakes the warmed gall
 the first-extraction penalty you'd pay for `--min-instances 1 --no-cpu-throttling` (~$10–15/mo);
 for a free trial, accept it. `--max-instances 2` caps any surprise spend. Tear down with
 `gcloud run services delete modelmap --region us-central1` or delete the project.
+
+## Keeping the cache across instances and deploys
+
+By default the graph cache lives on the instance's own disk: every cold start and every deploy begins
+again from the gallery baked into the image, and a burst of first visits re-extracts the same models —
+which is exactly when the Hub rate-limits a shared egress IP (in one month of production logs, 32 of
+43 failed requests were Hub `429`s surfacing as `503`). A cache that outlives the instance removes most
+of those Hub calls. On Cloud Run that is a Cloud Storage bucket mounted as a volume:
+
+```bash
+gcloud storage buckets create gs://modelmap-XXXXXX-graphs --location us-central1 --uniform-bucket-level-access
+SA="$(gcloud projects describe modelmap-XXXXXX --format='value(projectNumber)')-compute@developer.gserviceaccount.com"
+gcloud storage buckets add-iam-policy-binding gs://modelmap-XXXXXX-graphs \
+  --member="serviceAccount:$SA" --role=roles/storage.objectUser
+gcloud run services update modelmap --region us-central1 --execution-environment gen2 \
+  --add-volume name=graphs,type=cloud-storage,bucket=modelmap-XXXXXX-graphs \
+  --add-volume-mount volume=graphs,mount-path=/data/shared \
+  --update-env-vars MODELMAP_CACHE=/data/shared,MODELMAP_CACHE_SEED=/data/graphs
+```
+
+`MODELMAP_CACHE_SEED` keeps the image's baked gallery readable underneath, so a fresh bucket costs
+nothing and each new image's freshly baked trending models are there from the first request. Entries
+carry the transformers and modelmap versions that produced them (`extractor` in the sidecar and in
+`/api/health`), so a bucket shared across deploys does not pin yesterday's fallback views: they are
+re-extracted behind the next request once the deployment is newer.
+
+Status and caveats: the flags above are checked against `gcloud` 559's help, and the cache code is
+covered by tests on a local disk — **this recipe has not been run against the live service yet**. A
+bucket mount is Cloud Storage FUSE: every read is an object GET (expect tens of ms instead of
+microseconds per cached graph), renames are copy-then-delete (the cache's temp-file-then-rename
+writes stay correct, just not atomic), and the `/models` catalog reads every entry when it rebuilds
+(once per 5 minutes at most) — fine for hundreds of entries, worth measuring past a few thousand.
+Roll back with `--remove-volume-mount /data/shared --remove-volume graphs --remove-env-vars
+MODELMAP_CACHE_SEED --update-env-vars MODELMAP_CACHE=/data/graphs`. On platforms with real volumes (Fly, a VPS) none of this is needed:
+mount the volume at `/data` as before.
+
+The other half of the same problem is `MODELMAP_HF_TOKEN` (see the table above): a fine-grained read
+token **with access to no repos**, stored as a secret —
+
+```bash
+gcloud services enable secretmanager.googleapis.com
+printf %s "$TOKEN" | gcloud secrets create modelmap-hf-token --data-file=-
+gcloud secrets add-iam-policy-binding modelmap-hf-token --member="serviceAccount:$SA" --role=roles/secretmanager.secretAccessor
+gcloud run services update modelmap --region us-central1 --update-secrets MODELMAP_HF_TOKEN=modelmap-hf-token:latest
+```
+
+## Staying current with the Hub
+
+How many of today's trending models get a real map is decided almost entirely by how old the pinned
+transformers is. Measured on one day's top 20: 3 full maps of 18 mappable under transformers 5.16.1,
+8 of 17 under 5.26.0 — the same code, ten releases apart.
+
+- **`/api/health` → `extractor`** says which transformers and modelmap a deployment maps with.
+- **The daily canary** (`.github/workflows/canary.yml`, `scripts/canary.py`) reports *coverage* —
+  `(full + structural) / (full + structural + weights)` over the Hub's trending list — and a table of
+  why each fallback happened (unknown model type, custom code, GGUF architecture, …). It exits 1 on
+  any broken row and 2 when coverage is under `--min-coverage` (the workflow uses `0.25`), so a quiet
+  slide into "the site answers, but with the fallback view" is a red run.
+- **The weekly bump** (`.github/workflows/bump.yml`) re-locks transformers / huggingface-hub /
+  tokenizers, runs the test suite, runs the canary against both production and a server built from
+  the new lock, and opens a pull request whose body is that before/after comparison. The pull request
+  needs *Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests"*;
+  without it the branch is still pushed and an issue carries the same numbers with a link to open the
+  pull request by hand. It never deploys: merging and `gcloud run deploy` stay manual.
 
 ## Other platforms
 
