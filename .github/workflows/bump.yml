@@ -1,0 +1,120 @@
+# Keep the extractor current. modelmap maps an architecture
+# fully only when the pinned transformers knows it, and transformers ships
+# roughly weekly — a pin left alone for three months turned 15 of 20 trending
+# models into fallback views. Every Monday: re-lock transformers (and the
+# Hub client it requires) to the latest release, run the unit tests, measure
+# trending coverage with the new lock against what production serves today,
+# and open a PR carrying both numbers. Nothing is merged or deployed here.
+#
+# Needs: Settings → Actions → General → "Allow GitHub Actions to create and
+# approve pull requests". PRs opened with GITHUB_TOKEN do not trigger `ci`,
+# which is why the tests run in this job before the PR exists.
+name: bump
+
+on:
+  schedule:
+    - cron: "23 5 * * 1" # Mondays, 05:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  transformers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v5
+      - name: re-lock transformers to the latest release
+        id: lock
+        run: |
+          before=$(uv export --frozen --no-hashes --no-emit-project | grep -E '^transformers==' || true)
+          uv lock --upgrade-package transformers --upgrade-package huggingface-hub --upgrade-package tokenizers
+          after=$(uv export --frozen --no-hashes --no-emit-project | grep -E '^transformers==' || true)
+          echo "before=${before#transformers==}" >> "$GITHUB_OUTPUT"
+          echo "after=${after#transformers==}" >> "$GITHUB_OUTPUT"
+          if git diff --quiet -- uv.lock; then echo "changed=false" >> "$GITHUB_OUTPUT"; else echo "changed=true" >> "$GITHUB_OUTPUT"; fi
+          echo "transformers ${before#transformers==} → ${after#transformers==}" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-node@v4
+        if: steps.lock.outputs.changed == 'true'
+        with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
+      - name: build the SPA (the server tests serve it)
+        if: steps.lock.outputs.changed == 'true'
+        run: npm ci --no-audit --no-fund && npm run build
+        working-directory: web
+
+      - name: unit tests on the new lock
+        if: steps.lock.outputs.changed == 'true'
+        run: uv sync --frozen --extra mcp && uv run pytest -q
+
+      - name: trending coverage — production today vs this lock
+        if: steps.lock.outputs.changed == 'true'
+        env:
+          MODELMAP_CACHE: ${{ runner.temp }}/graphs
+          MODELMAP_RATE_PER_MIN: "600"
+          MODELMAP_RATE_BURST: "100"
+        run: |
+          python scripts/canary.py --base https://modelmap.cc --limit 20 --json "$RUNNER_TEMP/prod.json" || true
+          uv run modelmap serve --port 7860 > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:7860/api/health > /dev/null && break; sleep 1; done
+          # exit status ignored on purpose: FAIL rows and low coverage belong in
+          # the PR body for a human to weigh, not in a red job that hides them
+          python scripts/canary.py --base http://127.0.0.1:7860 --limit 20 --json "$RUNNER_TEMP/new.json" --md "$GITHUB_STEP_SUMMARY" || true
+          python - "$RUNNER_TEMP/prod.json" "$RUNNER_TEMP/new.json" > "$RUNNER_TEMP/body.md" <<'PY'
+          import json, sys
+          def load(p):
+              try:
+                  return json.load(open(p))
+              except Exception:
+                  return {}
+          prod, new = load(sys.argv[1]), load(sys.argv[2])
+          def line(d):
+              c, cov = d.get("counts") or {}, d.get("coverage")
+              tf = (d.get("extractor") or {}).get("transformers", "?")
+              counts = "  ".join(f"{k}: {v}" for k, v in sorted(c.items())) or "no data"
+              return f"transformers {tf} — coverage {'n/a' if cov is None else format(cov, '.0%')} ({counts})"
+          print("Weekly re-lock of transformers and the Hub client it requires. Unit tests passed on this lock.\n")
+          print("Trending coverage, top 20 on the Hub right now (real maps / everything mappable):\n")
+          print(f"- production today: {line(prod)}")
+          print(f"- this lock: {line(new)}\n")
+          before = {r["model"]: r for r in prod.get("rows") or []}
+          gained = [r["model"] for r in new.get("rows") or []
+                    if r["bucket"] in ("full", "structural") and before.get(r["model"], {}).get("bucket") == "weights"]
+          lost = [r["model"] for r in new.get("rows") or []
+                  if r["bucket"] not in ("full", "structural") and before.get(r["model"], {}).get("bucket") in ("full", "structural")]
+          fails = [f"{r['model']} — {r['detail']}" for r in new.get("rows") or [] if r["bucket"] == "FAIL"]
+          if gained:
+              print("Fallback view → real map: " + ", ".join(f"`{m}`" for m in gained) + "\n")
+          if lost:
+              print("**Real map → fallback (look before merging):** " + ", ".join(f"`{m}`" for m in lost) + "\n")
+          if fails:
+              print("**FAIL on this lock:**\n" + "\n".join(f"- {f}" for f in fails) + "\n")
+          why = new.get("why") or {}
+          if why:
+              print("Still not a full map on this lock:\n")
+              for k, v in sorted(why.items(), key=lambda kv: -kv[1]):
+                  print(f"- {v} × {k}")
+          print("\nMerging does not deploy: build and roll out as in DEPLOY.md, then run the canary workflow.")
+          PY
+
+      - name: open the pull request
+        if: steps.lock.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TF: ${{ steps.lock.outputs.after }}
+        run: |
+          branch="bump/transformers-$TF"
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "branch $branch already exists — a PR for this release is open or was closed; nothing to do" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add uv.lock
+          git commit -m "transformers $TF (weekly re-lock)"
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" --title "transformers $TF" --body-file "$RUNNER_TEMP/body.md"
