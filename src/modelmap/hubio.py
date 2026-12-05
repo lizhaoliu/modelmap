@@ -26,14 +26,31 @@ log = logging.getLogger(__name__)
 T = TypeVar("T")
 
 
-def _transport_errors() -> tuple[type[BaseException], ...]:
-    errs: list[type[BaseException]] = [ConnectionError, TimeoutError]
+def hub_httpx():
+    """The httpx-compatible module huggingface_hub's client is built from:
+    `httpx2` since huggingface_hub 2.x, `httpx` before. Their APIs match but
+    their classes do not mix — a transport, response or exception from one is
+    a stranger to the other — so anything that touches the Hub's own client
+    (the fail-fast hook, its tests) must come from this module."""
     try:
+        import httpx2
+
+        return httpx2
+    except ImportError:
         import httpx
 
-        errs.append(httpx.TransportError)
-    except ImportError:
-        pass
+        return httpx
+
+
+def _transport_errors() -> tuple[type[BaseException], ...]:
+    errs: list[type[BaseException]] = [ConnectionError, TimeoutError]
+    # both generations: the Hub's client raises httpx2's errors, our own GGUF
+    # range reader (gguf.py) still raises httpx's
+    for name in ("httpx", "httpx2"):
+        try:
+            errs.append(__import__(name).TransportError)
+        except ImportError:
+            pass
     try:
         import requests
 
@@ -126,9 +143,10 @@ def retry_after_seconds(headers: Mapping[str, str]) -> int | None:
 
 
 def _fail_fast_on_429(response) -> None:
-    """httpx response hook: a 429 becomes `HubRateLimited` before
-    huggingface_hub's backoff can sleep on it. Raising here makes httpx close
-    the response, and the exception carries no socket — it pickles."""
+    """Response hook on the Hub's client: a 429 becomes `HubRateLimited`
+    before huggingface_hub's backoff can sleep on it. Raising here makes the
+    client close the response, and the exception carries no socket — it
+    pickles."""
     if response.status_code != 429:
         return
     wait = retry_after_seconds(response.headers)
@@ -147,10 +165,8 @@ def _hub_client():
 
         client = default_client_factory()
     except ImportError:  # the factory moved: rebuild the essentials
-        import httpx
-
-        log.warning("huggingface_hub.default_client_factory not found; using a bare httpx client")
-        client = httpx.Client(follow_redirects=True, timeout=None)
+        log.warning("huggingface_hub.default_client_factory not found; using a bare client")
+        client = hub_httpx().Client(follow_redirects=True, timeout=None)
     hooks = dict(client.event_hooks)
     hooks["response"] = [*hooks.get("response", []), _fail_fast_on_429]
     client.event_hooks = hooks
