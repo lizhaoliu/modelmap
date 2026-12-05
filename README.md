@@ -138,7 +138,9 @@ docker compose up --build
   twin, so image → patches → blocks → image tokens → LLM replays end to end), and a fallback
   ladder for the rest: architectures transformers can't instantiate, or repos requiring
   `trust_remote_code` (refused by default — it executes arbitrary Python), get a structural
-  **weights view** rebuilt from safetensors headers alone. Gated repos work once you add a
+  **weights view** rebuilt from safetensors headers alone. GGUF repos map through their own header
+  when transformers knows the architecture, and otherwise through the model their card says they
+  quantize — used only when the file's depth, width and parameter count agree with it. Gated repos work once you add a
   token (top bar → token; stored in your browser only, never cached server-side).
 
 ## Status
