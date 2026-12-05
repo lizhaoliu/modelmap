@@ -363,6 +363,39 @@ def test_search_caches_and_serves_stale_on_hub_429(client, monkeypatch):
     assert r.headers.get("retry-after")
 
 
+_GATED_401 = (
+    "401 Client Error. (Request ID: Root=1-6b144e9e-22a6d4265830{mid}6011386f;4334df28-a0ec-4aaa-9784-0242d2e24a3f)\n\n"
+    "Cannot access gated repo for url https://huggingface.co/o/{repo}/resolve/main/model.safetensors.\n"
+    "Access to model o/{repo} is restricted. You must have access to it and be authenticated to access it. Please log in."
+)
+
+
+def test_a_404_inside_a_request_id_or_a_model_name_is_not_a_missing_repo(client, monkeypatch):
+    """`"404" in msg` decided "not found on the Hub". Every Hub error quotes a
+    request id of random hex, so now and then a gated repo was answered with
+    "not found — if it is private, add your token": the wrong fix, for a repo
+    whose page is one click away. A model with 404 in its name got it always."""
+    def gated(mid, repo):
+        def job(model_id, revision, token, allow_local=False, trust_remote_code=False):
+            raise RuntimeError("GatedRepoError: " + _GATED_401.format(mid=mid, repo=repo))
+        return job
+
+    monkeypatch.setattr(server, "_extract_job", gated("404d", "gated-a"))  # 404 in the request id
+    r = client.get("/api/graph/o/gated-a")
+    assert r.status_code == 403 and "gated repo" in r.json()["detail"]
+    monkeypatch.setattr(server, "_extract_job", gated("42dd", "gpt-404"))  # 404 in the model's name
+    r = client.get("/api/graph/o/gpt-404")
+    assert r.status_code == 403 and "gated repo" in r.json()["detail"]
+
+    # the real ones still are: by type, by a type flattened into the message, by status
+    assert server._says_not_found("RepositoryNotFoundError", "401 Client Error. Repository Not Found for url …")
+    assert server._says_not_found("RuntimeError", "EntryNotFoundError: 404 Client Error. (Request ID: Root=1-aa) Entry Not Found for url …")
+    assert server._says_not_found("RuntimeError", "Client error '404 Not Found' for url 'https://huggingface.co/o/x/resolve/main/m.gguf'")
+    assert server._says_not_found("OSError", "o/x is not a local folder and is not a valid model identifier listed on 'https://huggingface.co/models'")
+    assert server._says_not_found("HTTPError", "HTTP Error 404: Not Found")
+    assert not server._says_not_found("RuntimeError", "could not extract 'o/gpt-404': 1404 tensors, 40404 parameters")
+
+
 def test_bare_401_maps_to_the_gated_message(client, monkeypatch):
     """A gated file read can surface as a plain httpx 401 with no 'gated' or
     'token' in the text; it must still get the actionable 403."""
