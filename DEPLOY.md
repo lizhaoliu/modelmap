@@ -186,7 +186,8 @@ gcloud run services update modelmap --region us-central1 --update-secrets MODELM
 
 How many of today's trending models get a real map is decided almost entirely by how old the pinned
 transformers is. Measured on one day's top 20: 3 full maps of 18 mappable under transformers 5.16.1,
-8 of 17 under 5.26.0 — the same code, ten releases apart.
+8 of 17 under 5.26.0 — the same code, ten releases apart (11 of 17 once GGUF repos take their
+architecture from the model they quantize).
 
 - **`/api/health` → `extractor`** says which transformers and modelmap a deployment maps with.
 - **The daily canary** (`.github/workflows/canary.yml`, `scripts/canary.py`) reports *coverage* —
