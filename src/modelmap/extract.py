@@ -35,7 +35,7 @@ from transformers import AutoConfig, AutoModel
 
 from modelmap import analytics, collapse, gguf, trace, weights_view
 from modelmap.annotate import annotate, load_plugins
-from modelmap.hubio import is_auth_error, with_retries
+from modelmap.hubio import is_auth_error, is_rate_limited, with_retries
 from modelmap.ids import LOCAL_PREFIX, LocalPathError, Source, parse_model_id  # noqa: F401
 from modelmap.schema import SCHEMA_VERSION, Edge, Graph, Node
 
@@ -266,6 +266,8 @@ def _extract_gguf(
         # finishes, and a retry (a short Hub 429) must not reuse a closed one
         headers.append(with_retries(lambda f=f: gguf.read_header(_open_gguf(src, f, revision, token))))
     head = headers[0]
+    for h in headers:  # what the parser had to work out for itself (unlisted quant types)
+        notes.extend(n for n in h.notes if n not in notes)
     extra = {"weights_format": "gguf", "variant": label, "variants": list(variants)}
     if len(shards) > 1:
         notes.append(f"{label}: {len(shards)} shards")
@@ -282,10 +284,15 @@ def _extract_gguf(
         config._attn_implementation = "eager"
         model = _instantiate_meta(config, False)
     except (gguf.GGUFError, UnsupportedArchitectureError) as e:
-        notes.append(f"{e} — weights view from the GGUF tensor table")
-        return weights_view.weights_graph(
-            src.model_id, revision=revision, notes=notes, tensors=gguf.gguf_nodes(headers), **extra
-        )
+        # transformers' GGUF table knows a dozen architectures; the model this
+        # file was quantized from usually has a config.json that says it all
+        built = None if src.local else _gguf_from_base(src, revision, token, headers, notes)
+        if built is None:
+            notes.append(f"{e} — weights view from the GGUF tensor table")
+            return weights_view.weights_graph(
+                src.model_id, revision=revision, notes=notes, tensors=gguf.gguf_nodes(headers), **extra
+            )
+        model, config = built
     graph = _graph_from_model(src, revision, model, config, seq_len, notes)
     graph.weights_format, graph.variant, graph.variants = "gguf", label, list(variants)
     # config-declared dtype first (f16/bf16 floor), then the real quant types
@@ -305,6 +312,86 @@ def _extract_gguf(
         if not k.startswith(("tokenizer.", "_")) and not isinstance(v, (list, dict)) and len(str(v)) < 200
     }
     return graph
+
+
+def _quantized_base(src: Source, revision: str, token: str | None) -> str | None:
+    """The repo this one's model card says it is a quantization of (the Hub
+    turns `base_model:` + a quantized relation into this tag)."""
+    info = with_retries(lambda: HfApi(token=token).model_info(src.repo, revision=revision))
+    for tag in info.tags or []:
+        if tag.startswith("base_model:quantized:"):
+            return tag.split(":", 2)[2]
+    return None
+
+
+def _gguf_from_base(src: Source, revision: str, token: str | None, headers, notes: list[str]):
+    """(model, config) built from the config.json of the model this GGUF
+    repo says it quantizes — or None, with the reason in `notes`.
+
+    A card's claim is not evidence, so the result is only used when the file
+    agrees with it: gguf.verify_against compares depth, width, heads and the
+    parameter total. A GGUF holds the language model alone (a vision tower
+    ships beside it as mmproj), so a composite config contributes its
+    text_config, under the text model's own causal-LM class."""
+    head = headers[0]
+    base = None
+    try:
+        base = _quantized_base(src, revision, token)
+        if not base:
+            return None
+        full = with_retries(lambda: AutoConfig.from_pretrained(base, token=token))
+    except Exception as e:
+        # throttled: answer 503 and try again, rather than cache a fallback
+        # view for a day because of one bad minute
+        if is_rate_limited(e):
+            raise
+        if base:
+            notes.append(
+                f"the model card names {base} as the model quantized here, but its config could not be used "
+                f"({_degrade_note(e).split(' — ')[0]})"
+            )
+        return None
+    config = getattr(full, "text_config", None)
+    if config is None or isinstance(config, dict):
+        config = full
+    try:
+        from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
+
+        lm = MODEL_FOR_CAUSAL_LM_MAPPING_NAMES.get(config.model_type)
+        if lm:
+            config.architectures = [lm]
+    except ImportError:
+        pass
+    emb = next((t for t in head.tensors if t.name == "token_embd.weight"), None)
+    if emb and emb.shape and getattr(config, "vocab_size", None) not in (None, emb.shape[0]):
+        notes.append(f"vocabulary {emb.shape[0]} in the file ({config.vocab_size} in {base}'s config)")
+        config.vocab_size = emb.shape[0]
+    config.tie_word_embeddings = not any(t.name == "output.weight" for t in head.tensors)
+    config.dtype = "bfloat16"  # as for header-built configs: shapes don't care, some MoE kernels do
+    config._attn_implementation = "eager"
+    try:
+        model = _instantiate_meta(config, False)
+    except UnsupportedArchitectureError as e:
+        notes.append(f"the model card names {base} as the model quantized here, but it could not be built ({e})")
+        return None
+    params = sum(p.numel() for p in model.parameters())
+    problem, evidence = gguf.verify_against(
+        headers,
+        layers=getattr(config, "num_hidden_layers", None),
+        hidden=getattr(config, "hidden_size", None),
+        heads=getattr(config, "num_attention_heads", None),
+        params=params,
+    )
+    if problem:
+        notes.append(
+            f"the model card names {base} as the model quantized here, but the file does not match it ({problem})"
+        )
+        return None
+    notes.append(
+        f"architecture from {base}, which this repo's model card says it quantizes (transformers has no GGUF "
+        f"mapping for '{head.architecture}'); checked against the file: {evidence}"
+    )
+    return model, config
 
 
 def _instantiate_meta(config, trust_remote_code: bool):

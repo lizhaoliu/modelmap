@@ -246,6 +246,7 @@ def _parse(buf: bytes) -> GGUFHeader:
         elif key == "tokenizer.ggml.tokens":
             kv["_tokens_count"] = v  # the array length: the vocabulary size
     tensors: list[GGUFTensor] = []
+    offsets: list[int] = []
     for _ in range(n_tensors):
         name = r.string()
         nd = struct.unpack("<I", r.take(4))[0]
@@ -253,13 +254,46 @@ def _parse(buf: bytes) -> GGUFHeader:
             raise GGUFError("implausible tensor rank in GGUF header")
         dims = [struct.unpack("<Q", r.take(8))[0] for _ in range(nd)]
         t = struct.unpack("<I", r.take(4))[0]
-        r.take(8)  # offset
+        offsets.append(struct.unpack("<Q", r.take(8))[0])
         shape = list(reversed(dims))  # ggml ne[0] is innermost
         numel = 1
         for d in dims:
             numel *= d
         tensors.append(GGUFTensor(name=name, shape=shape, dtype=GGML_TYPES.get(t, f"type{t}"), numel=numel))
-    return GGUFHeader(version=version, kv=kv, tensors=tensors, header_bytes=r.pos)
+    notes = _measure_unknown_types(tensors, offsets)
+    return GGUFHeader(version=version, kv=kv, tensors=tensors, header_bytes=r.pos, notes=notes)
+
+
+def _measure_unknown_types(tensors: list[GGUFTensor], offsets: list[int]) -> list[str]:
+    """A quant type this table does not list (a fork's own format) has no
+    bits-per-weight to look up — and pricing it at the fallback 16 bits made a
+    7 GB ternary file read "≈50 GB". The header says where every tensor's
+    data starts, so the width is measured instead: the gap to the next
+    tensor's offset (padding of < 32 bytes included) over the element count.
+    Such tensors are relabeled "<x>bpw", which both analytics twins price."""
+    unknown = {t.dtype for t in tensors if t.dtype.startswith("type")}
+    if not unknown:
+        return []
+    order = sorted(range(len(tensors)), key=lambda i: offsets[i])
+    size: dict[int, int] = {a: offsets[b] - offsets[a] for a, b in zip(order, order[1:])}  # the last one is open-ended
+    notes: list[str] = []
+    for label in sorted(unknown):
+        idx = [i for i, t in enumerate(tensors) if t.dtype == label and i in size and t.numel]
+        elements = sum(tensors[i].numel for i in idx)
+        if not elements:
+            continue
+        bpw = 8 * sum(size[i] for i in idx) / elements
+        if not 0.5 <= bpw <= 64:  # offsets that make no sense: leave the label alone
+            continue
+        measured = f"{bpw:.2f}bpw"
+        for t in tensors:
+            if t.dtype == label:
+                t.dtype = measured
+        notes.append(
+            f"GGML tensor type {label[4:]} is not a standard llama.cpp quant type; measured from the file's "
+            f"tensor offsets at {bpw:.2f} bits per weight"
+        )
+    return notes
 
 
 def read_header(fetch: Fetch) -> GGUFHeader:
@@ -487,16 +521,91 @@ def hf_module_for(name: str) -> str | None:
     return _TOP.get(base)
 
 
+_BLOCK_OF_TENSOR = re.compile(r"^blk\.(\d+)\.")
+_BLOCK_OF_NODE = re.compile(r"(?:^|\.)(?:layers|h|blocks|block)\.(\d+)(?:\.|$)")
+
+
+def verify_against(
+    headers: list[GGUFHeader], *, layers: int | None, hidden: int | None, heads: int | None, params: int
+) -> tuple[str | None, str]:
+    """Does this file hold the architecture someone else's config describes?
+
+    The config comes from a model card's claim ("quantized from X"), so it is
+    checked against what the file itself says: block count, width, heads, and
+    the parameter total — which has to agree to within 1% once any blocks the
+    file carries beyond the config's depth (llama.cpp stores a multi-token-
+    prediction head as extra blocks) are set aside. Returns (problem,
+    evidence); problem is None when everything that could be checked agrees."""
+    h = headers[0]
+    arch = h.architecture or ""
+    kv = lambda k: h.kv.get(f"{arch}.{k}")  # noqa: E731
+    width, file_heads, blocks = kv("embedding_length"), kv("attention.head_count"), kv("block_count")
+    if isinstance(width, int) and hidden and width != hidden:
+        return f"width {hidden} vs the file's {width}", ""
+    if isinstance(file_heads, int) and heads and file_heads != heads:
+        return f"{heads} attention heads vs the file's {file_heads}", ""
+    if isinstance(blocks, int) and layers and blocks < layers:
+        return f"{layers} blocks vs the file's {blocks}", ""
+    total = extra = extra_blocks = 0
+    seen: set[int] = set()
+    for hh in headers:
+        for t in hh.tensors:
+            total += t.numel
+            m = _BLOCK_OF_TENSOR.match(t.name)
+            if m and layers and int(m.group(1)) >= layers:
+                extra += t.numel
+                seen.add(int(m.group(1)))
+    extra_blocks = len(seen)
+    core = total - extra
+    off = abs(core - params) / max(params, 1)
+    if off > 0.01:
+        return f"{_fmt_params(params)} parameters vs {_fmt_params(core)} in the file", ""
+    evidence = (
+        (f"{layers} blocks, " if layers else "") + (f"width {hidden}, " if hidden else "")
+        + f"{_fmt_params(params)} parameters " + ("— an exact match" if core == params else f"— within {off:.2%}")
+    )
+    if extra_blocks:
+        evidence += (
+            f"; the file also carries {extra_blocks} further block{'s' if extra_blocks > 1 else ''} "
+            f"({_fmt_params(extra)}) outside that architecture, not on the map"
+        )
+    return None, evidence
+
+
+def _numel(shape: list[int]) -> int:
+    n = 1
+    for d in shape:
+        n *= d
+    return n
+
+
+def _fmt_params(n: int) -> str:
+    return f"{n / 1e9:.2f}B" if n >= 1e9 else f"{n / 1e6:.1f}M" if n >= 1e6 else str(n)
+
+
 def apply_gguf_dtypes(nodes, headers: list[GGUFHeader], notes: list[str]) -> None:
-    """Per-module dtypes from the GGUF tensor table; modules the mapping
-    cannot name keep the config-declared dtype."""
+    """Per-module dtypes from the GGUF tensor table. Modules whose tensors
+    llama.cpp names in a way the mapping does not know (fused q/k/v, a new
+    architecture's own parts) take their type from the unnamed tensors that
+    can hold them — leaving them at the config's bf16 prices them at four
+    times what is in the file."""
     by_module: dict[str, str] = {}
     unmapped = 0
+    # unnamed matrices: per block and at the top level, numel by dtype
+    loose_block: dict[int, dict[str, int]] = {}
+    loose_top: list[GGUFTensor] = []
     for h in headers:
         for t in h.tensors:
             mod = hf_module_for(t.name)
             if mod is None:
                 unmapped += 1
+                if len(t.shape) >= 2:
+                    m = _BLOCK_OF_TENSOR.match(t.name)
+                    if m:
+                        d = loose_block.setdefault(int(m.group(1)), {})
+                        d[t.dtype] = d.get(t.dtype, 0) + t.numel
+                    else:
+                        loose_top.append(t)
                 continue
             # a module with several tensors at different types (fused experts):
             # keep the lowest-precision one — it dominates the bytes
@@ -506,6 +615,7 @@ def apply_gguf_dtypes(nodes, headers: list[GGUFHeader], notes: list[str]) -> Non
     # whose HF tree is "model.layers…" — or not); match by suffix
     by_id = {n.id: n for n in nodes}
     hits = 0
+    named: set[str] = set()
     for mod, d in by_module.items():
         n = by_id.get(mod)
         if n is None:
@@ -513,17 +623,50 @@ def apply_gguf_dtypes(nodes, headers: list[GGUFHeader], notes: list[str]) -> Non
             n = cands[0] if len(cands) == 1 else None
         if n is not None:
             n.dtype = d
+            named.add(n.id)
             hits += 1
+    # the rest: matrices the mapping could not name. A module can only live in
+    # its block's unnamed tensors if they are big enough to hold it; one that
+    # is bigger is stored outside the blocks — a top-level tensor of exactly
+    # its size, or one it is a per-layer slice of (Qwen4's per-layer token
+    # embedding: 40 slices of one 20B tensor, at a different quant type than
+    # anything inside the blocks).
+    inferred = 0
+    for n in nodes:
+        shapes = n.weight_shapes or {}
+        own = sum(_numel(sh) for sh in shapes.values() if len(sh) >= 2)
+        if n.id in named or not own:
+            continue
+        guess = None
+        m = _BLOCK_OF_NODE.search(n.id)
+        if m:
+            by_dtype = loose_block.get(int(m.group(1)), {})
+            if own <= sum(by_dtype.values()):
+                guess = max(by_dtype, key=by_dtype.get)  # type: ignore[arg-type]
+        if guess is None:
+            cands = {t.dtype for t in loose_top if t.numel == own} or {
+                t.dtype for t in loose_top if t.numel > own and t.numel % own == 0
+            }
+            guess = next(iter(cands)) if len(cands) == 1 else None
+        if guess:
+            n.dtype = guess
+            inferred += 1
     if unmapped:
-        notes.append(f"{unmapped} GGUF tensors have no standard HF name (dtypes kept from config)")
+        notes.append(
+            f"{unmapped} GGUF tensors have no standard HF name"
+            + (
+                f"; {inferred} module types take their quant type from the unnamed tensors that can hold them"
+                if inferred else " (dtypes kept from config)"
+            )
+        )
     if not hits:
         notes.append("GGUF tensor names did not match the module tree; quant dtypes not applied")
 
 
 def _coarser(a: str, b: str) -> str:
-    from modelmap.analytics import DTYPE_BYTES
+    from modelmap.analytics import bytes_of
 
-    return a if DTYPE_BYTES.get(a, 2) <= DTYPE_BYTES.get(b, 2) else b
+    return a if bytes_of(a, 2) <= bytes_of(b, 2) else b
 
 
 # ------------------------------------------------------------ weights view

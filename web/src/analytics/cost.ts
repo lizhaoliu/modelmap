@@ -75,7 +75,12 @@ export const DTYPE_BYTES: Record<string, number> = {
 }
 export function bytesOf(dtype: string | null | undefined, fallback: number): number {
   if (!dtype) return fallback
-  return DTYPE_BYTES[dtype.toLowerCase()] ?? fallback
+  const d = dtype.toLowerCase()
+  const known = DTYPE_BYTES[d]
+  if (known != null) return known
+  // "2.06bpw": a quant type outside the table, measured from the file (gguf.py)
+  const m = /^(\d+(?:\.\d+)?)bpw$/.exec(d)
+  return m ? Number(m[1]) / 8 : fallback
 }
 /** "q4_k" → "Q4_K · 4.5 bpw"; plain dtypes pass through */
 export function fmtDtype(dtype: string | null | undefined): string {

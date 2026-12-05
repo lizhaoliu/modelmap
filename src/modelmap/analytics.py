@@ -45,10 +45,18 @@ DTYPE_BYTES: dict[str, float] = {
 WHATIF_DTYPES: dict[str, float] = {"bf16": 2, "f16": 2, "f32": 4, "f8": 1, "int8": 1, "int4": 0.5}
 
 
+_MEASURED_BPW = re.compile(r"^(\d+(?:\.\d+)?)bpw$")
+
+
 def bytes_of(dtype: str | None, fallback: float) -> float:
     if not dtype:
         return fallback
-    return DTYPE_BYTES.get(dtype.lower(), fallback)
+    d = dtype.lower()
+    if d in DTYPE_BYTES:
+        return DTYPE_BYTES[d]
+    # "2.06bpw": a quant type outside the table, measured from the file (gguf.py)
+    m = _MEASURED_BPW.match(d)
+    return float(m.group(1)) / 8 if m else fallback
 
 
 def _num(c: dict[str, Any], *keys: str) -> float | None:
