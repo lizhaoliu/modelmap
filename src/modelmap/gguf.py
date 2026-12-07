@@ -25,7 +25,7 @@ import os
 import re
 import struct
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 log = logging.getLogger(__name__)
 
@@ -415,6 +415,116 @@ def choose_variant(variants: dict[str, list[str]], requested: str | None) -> str
     return next(iter(variants))
 
 
+# ----------------------------------------------------------- split models
+
+MAX_PROBES = 4  # headers read beyond the picked variant's own, to place files whose names don't
+
+
+def split_place(h: GGUFHeader) -> tuple[int, int] | None:
+    """(index, count) from llama.cpp's split metadata — where this file sits
+    among the pieces of one model; None for a file that is whole."""
+    no, count = h.kv.get("split.no"), h.kv.get("split.count")
+    if isinstance(no, int) and isinstance(count, int) and count > 1 and 0 <= no < count:
+        return no, count
+    return None
+
+
+def is_tail(h: GGUFHeader) -> bool:
+    """A later piece of a split model: it places itself after the first shard
+    and, like every shard but the first, names no architecture of its own."""
+    place = split_place(h)
+    return h.architecture is None and place is not None and place[0] > 0
+
+
+def resolve_variant(
+    variants: dict[str, list[str]], requested: str | None, read: Callable[[str], GGUFHeader], notes: list[str]
+) -> tuple[str, list[str], list[GGUFHeader], dict[str, list[str]]]:
+    """Choose the variant to map and gather its shards: (label, files, their
+    headers, the variants worth offering).
+
+    File names are the first guess — a quant token, a "-00001-of-00003"
+    suffix — and the headers have the last word. llama.cpp writes each
+    shard's place into it (split.no / split.count), and a repo can ship a
+    shard under a name that says nothing of it: a model's largest table as
+    its own download, in a precision of the reader's choosing. Such a file
+    is not a variant of the model, so it is never the default pick and is not
+    offered as one; it is the rest of whichever first shard counts more
+    pieces than its name gathered. `read` fetches one file's header; an
+    ordinary repo costs no read beyond the picked variant's own."""
+    heads: dict[str, GGUFHeader] = {}
+
+    def head(f: str) -> GGUFHeader:
+        if f not in heads:
+            heads[f] = read(f)
+        return heads[f]
+
+    label = choose_variant(variants, requested)
+    tails: dict[str, list[str]] = {}
+    probes = 0
+    if not requested:
+        rest, pick = dict(variants), label
+        while len(rest) > 1 and probes < MAX_PROBES and is_tail(head(rest[pick][0])):
+            tails[pick] = rest.pop(pick)
+            probes += 1
+            pick = choose_variant(rest, None)
+        if is_tail(head(rest[pick][0])):
+            tails = {}  # nothing here but tails: the first pick stands, as the file it is
+        else:
+            label = pick
+
+    files = list(variants[label])
+    if len(files) > MAX_SHARDS:
+        notes.append(f"variant {label} has {len(files)} shards; reading the first {MAX_SHARDS}")
+        files = files[:MAX_SHARDS]
+    headers = [head(f) for f in files]
+    place = split_place(headers[0])
+    placed: list[str] = []
+    if place and place[0] == 0 and place[1] > len(files) and len(files) < MAX_SHARDS:
+        count = place[1]
+        # a lone file whose name claims no place in a sequence may still hold one
+        for k, fs in variants.items():
+            if k == label or k in tails or len(fs) != 1 or _SHARD.search(_stem_keep_shard(fs[0])):
+                continue
+            if probes >= MAX_PROBES:
+                break
+            probes += 1
+            if is_tail(head(fs[0])):
+                tails[k] = fs
+        have = {(split_place(h) or (i, count))[0] for i, h in enumerate(headers)}
+        tensors = headers[0].kv.get("split.tensors.count")
+        for no in range(1, count):
+            if no in have:
+                continue
+            fits = {
+                k: fs for k, fs in tails.items()
+                if split_place(heads[fs[0]]) == (no, count)
+                and heads[fs[0]].kv.get("split.tensors.count") in (tensors, None)
+            }
+            if not fits:
+                continue
+            k = choose_variant(fits, None)
+            files.append(fits[k][0])
+            headers.append(heads[fits[k][0]])
+            have.add(no)
+            others = [o for o in fits if o != k]
+            placed.append(
+                f"shard {no + 1} of {count} is {fits[k][0]}, placed by its header (split.no) rather than its name"
+                + (f"; the repo also offers that shard as {', '.join(others)}" if others else "")
+            )
+        if len(have) < count:
+            placed.append(f"the header counts {count} shards and the repo holds {len(have)} of them — the map covers those")
+    if placed:
+        notes.append(f"{label}: {len(files)} shard{'s' if len(files) > 1 else ''} — " + "; ".join(placed))
+    elif len(files) > 1:
+        notes.append(f"{label}: {len(files)} shards")
+    elif is_tail(headers[0]):
+        notes.append(
+            f"{label} is shard {place[0] + 1} of {place[1]} of a split model (its header says so) — "
+            "a piece of a model, shown as the tensors it holds"
+        )
+    return label, files, headers, {k: v for k, v in variants.items() if k not in tails}
+
+
 # ------------------------------------------------------- config mapping
 
 # gguf arch name → transformers model_type (transformers' reverse of its own hack)
@@ -425,9 +535,11 @@ _ARCH_TO_MODEL_TYPE = {
 }
 
 
-def config_from_header(h: GGUFHeader) -> tuple[Any, list[str]]:
+def config_from_header(h: GGUFHeader, rest: Sequence[GGUFHeader] = ()) -> tuple[Any, list[str]]:
     """Build a transformers config from GGUF metadata; raises GGUFError when
-    the architecture has no known mapping."""
+    the architecture has no known mapping. `h` is the first shard — the one
+    that carries the metadata; `rest` are the later shards, whose tensor
+    tables can hold the two tensors the config is also read from."""
     from transformers import AutoConfig
     from transformers.integrations.ggml import GGUF_CONFIG_DEFAULTS_MAPPING, GGUF_CONFIG_MAPPING
 
@@ -448,7 +560,7 @@ def config_from_header(h: GGUFHeader) -> tuple[Any, list[str]]:
             kwargs[cfg_key] = v
     # vocab: explicit key, else the embedding tensor's outer dim
     if "vocab_size" not in kwargs:
-        emb = next((t for t in h.tensors if t.name == "token_embd.weight"), None)
+        emb = next((t for hh in (h, *rest) for t in hh.tensors if t.name == "token_embd.weight"), None)
         if emb:
             kwargs["vocab_size"] = emb.shape[0]
         elif isinstance(h.kv.get("_tokens_count"), int):
@@ -458,8 +570,8 @@ def config_from_header(h: GGUFHeader) -> tuple[Any, list[str]]:
         kl = h.kv.get(f"{arch}.attention.key_length")
         if isinstance(kl, int):
             kwargs["head_dim"] = kl
-    # tied embeddings: no separate output tensor
-    kwargs["tie_word_embeddings"] = not any(t.name == "output.weight" for t in h.tensors)
+    # tied embeddings: no separate output tensor, in any shard
+    kwargs["tie_word_embeddings"] = not any(t.name == "output.weight" for hh in (h, *rest) for t in hh.tensors)
     # instantiate under bf16: shapes don't care, and some MoE kernels assert
     # bf16 inputs even on meta tensors (the real quant types come from the
     # tensor table afterwards)

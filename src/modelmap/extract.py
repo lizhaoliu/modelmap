@@ -255,22 +255,18 @@ def _extract_gguf(
     src: Source, revision: str, token: str | None, files: list[str],
     variants: dict[str, list[str]], seq_len: int, notes: list[str],
 ) -> Graph:
-    label = gguf.choose_variant(variants, src.variant)
-    shards = variants[label]
-    if len(shards) > gguf.MAX_SHARDS:
-        notes.append(f"variant {label} has {len(shards)} shards; reading the first {gguf.MAX_SHARDS}")
-        shards = shards[: gguf.MAX_SHARDS]
-    headers = []
-    for f in shards:
+    def read(f: str) -> gguf.GGUFHeader:
         # a fresh fetcher per attempt: read_header closes its client when it
         # finishes, and a retry (a short Hub 429) must not reuse a closed one
-        headers.append(with_retries(lambda f=f: gguf.read_header(_open_gguf(src, f, revision, token))))
+        return with_retries(lambda: gguf.read_header(_open_gguf(src, f, revision, token)))
+
+    # the variant, its shards (wherever the repo keeps them), and the variants
+    # that are the model rather than a piece of it
+    label, shards, headers, variants = gguf.resolve_variant(variants, src.variant, read, notes)
     head = headers[0]
     for h in headers:  # what the parser had to work out for itself (unlisted quant types)
         notes.extend(n for n in h.notes if n not in notes)
     extra = {"weights_format": "gguf", "variant": label, "variants": list(variants)}
-    if len(shards) > 1:
-        notes.append(f"{label}: {len(shards)} shards")
     projectors = [f for f in gguf.companions_of(files) if f not in shards]
     if projectors:
         notes.append(
@@ -279,14 +275,15 @@ def _extract_gguf(
             + ") — this map is the language model"
         )
     try:
-        config, cnotes = gguf.config_from_header(head)
+        config, cnotes = gguf.config_from_header(head, headers[1:])
         notes.extend(cnotes)
         config._attn_implementation = "eager"
         model = _instantiate_meta(config, False)
     except (gguf.GGUFError, UnsupportedArchitectureError) as e:
         # transformers' GGUF table knows a dozen architectures; the model this
         # file was quantized from usually has a config.json that says it all
-        built = None if src.local else _gguf_from_base(src, revision, token, headers, notes)
+        # (a later shard picked by name is a piece of a model: nothing to look up)
+        built = None if src.local or gguf.is_tail(head) else _gguf_from_base(src, revision, token, headers, notes)
         if built is None:
             notes.append(f"{e} — weights view from the GGUF tensor table")
             return weights_view.weights_graph(
@@ -362,11 +359,13 @@ def _gguf_from_base(src: Source, revision: str, token: str | None, headers, note
             config.architectures = [lm]
     except ImportError:
         pass
-    emb = next((t for t in head.tensors if t.name == "token_embd.weight"), None)
+    # a split file keeps these two tables in whichever shard they landed in
+    named = {t.name: t for h in headers for t in h.tensors if t.name in ("token_embd.weight", "output.weight")}
+    emb = named.get("token_embd.weight")
     if emb and emb.shape and getattr(config, "vocab_size", None) not in (None, emb.shape[0]):
         notes.append(f"vocabulary {emb.shape[0]} in the file ({config.vocab_size} in {base}'s config)")
         config.vocab_size = emb.shape[0]
-    config.tie_word_embeddings = not any(t.name == "output.weight" for t in head.tensors)
+    config.tie_word_embeddings = "output.weight" not in named
     config.dtype = "bfloat16"  # as for header-built configs: shapes don't care, some MoE kernels do
     config._attn_implementation = "eager"
     try:
