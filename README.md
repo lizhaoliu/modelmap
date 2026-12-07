@@ -96,8 +96,9 @@ docker compose up --build
   add your token) instead of a header error.
 - **Quantized checkpoints** — `owner/name:Q4_K_M` opens a GGUF variant (a picker lists the repo's quants): the
   config is rebuilt from the GGUF header via range reads, the module tree and trace are real, and every module
-  shows its actual quant type and bits per weight, so the Cost lens reports true on-disk bytes. FP8 / AWQ / GPTQ /
-  bitsandbytes repos report their quantized dtypes too.
+  shows its actual quant type and bits per weight, so the Cost lens reports true on-disk bytes. A model split
+  across files is gathered by the split indices in the files' own headers, wherever the repo keeps the pieces.
+  FP8 / AWQ / GPTQ / bitsandbytes repos report their quantized dtypes too.
 - **Local checkpoints** — `modelmap ./ckpt` (or `local:/path` in the local UI): your own fine-tunes, merges and
   GGUFs, never leaving your machine. Compare one against its base to see what changed.
 - **Custom-code repos** (Kimi-K3 and friends) — the hosted server refuses `trust_remote_code` by design, but you
