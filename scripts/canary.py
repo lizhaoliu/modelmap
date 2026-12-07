@@ -72,6 +72,7 @@ _REASONS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"requires trust_remote_code"), "custom code (trust_remote_code)"),
     (re.compile(r"no config mapping for GGUF architecture '([^']+)'"), "GGUF architecture `{0}`"),
     (re.compile(r"transformers cannot build a '([^']+)' config"), "GGUF architecture `{0}`"),
+    (re.compile(r"GGUF header has no general\.architecture"), "GGUF without an architecture"),
     (re.compile(r"could not instantiate architecture"), "could not instantiate"),
     (re.compile(r"not a transformers-loadable config"), "no transformers config"),
     (re.compile(r"traced forward faulted"), "trace faulted"),
@@ -88,6 +89,20 @@ def reason(notes: list) -> str:
     return ""
 
 
+def explain(notes: list) -> str:
+    """reason(), or — rather than nothing — the note that announces the
+    fallback, quoted: a "(no note)" row in the weekly report sends its reader
+    to the logs, and this sends them to `_REASONS`."""
+    said = reason(notes)
+    if said:
+        return said
+    for note in notes or []:
+        if "weights view" in str(note):
+            text = " ".join(str(note).split())
+            return "unrecognized: " + (text if len(text) <= 80 else text[:79] + "…")
+    return ""
+
+
 def probe(base: str, mid: str) -> tuple[str, str, str]:
     """(bucket, detail, why) for one model against the deployed API; `why`
     explains a fallback view and is empty for everything else."""
@@ -98,7 +113,7 @@ def probe(base: str, mid: str) -> tuple[str, str, str]:
             fid = body.get("fidelity", "?")
             n = body.get("params_total")
             p = f"{n / 1e9:.1f}B" if isinstance(n, (int, float)) and n else "?"
-            return fid, f"{p} params", reason(body.get("notes") or []) if fid != "full" else ""
+            return fid, f"{p} params", explain(body.get("notes") or []) if fid != "full" else ""
         if st == 403 and "gated" in detail:
             return "gated", detail[:80], ""
         if st == 422 and ("pickle checkpoints" in detail or "nothing modelmap can read" in detail):

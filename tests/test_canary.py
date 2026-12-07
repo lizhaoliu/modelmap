@@ -51,6 +51,24 @@ def test_reasons_name_an_unmapped_gguf_architecture():
     assert canary.reason([f"{e.value} — weights view from the GGUF tensor table"]) == "GGUF architecture `qwen4exp`"
 
 
+def test_a_gguf_that_names_no_architecture_has_a_reason_too():
+    # a later shard of a split model, picked on its own: the header is all tensors
+    with pytest.raises(gguf.GGUFError) as e:
+        gguf.config_from_header(gguf.GGUFHeader(version=3, kv={"split.no": 1, "split.count": 2}, tensors=[]))
+    assert canary.reason([f"{e.value} — weights view from the GGUF tensor table"]) == "GGUF without an architecture"
+
+
+def test_a_fallback_nobody_taught_the_canary_is_quoted_not_blank():
+    # the row that prompted this read "(no note)" in the weekly report
+    odd = "the tensor table is encrypted — weights view from what the header lists, which is very little indeed, as it turns out"
+    said = canary.explain(["Q4_K_M: 2 shards", odd])
+    assert said.startswith("unrecognized: the tensor table is encrypted — weights view") and len(said) < 100
+    # a recognized note still wins, and notes that announce no fallback stay out of it
+    assert canary.explain([odd, "repo requires trust_remote_code; refused — weights view only"]) == "custom code (trust_remote_code)"
+    assert canary.explain(["vision tower traced with a shallow CPU twin"]) == ""
+    assert canary.explain(None) == ""
+
+
 def test_first_recognized_note_wins_and_unknown_notes_stay_quiet():
     notes = ["UD-Q4_K_XL: 2 shards", "repo requires trust_remote_code; refused — weights view only", "traced forward faulted after 3 steps"]
     assert canary.reason(notes) == "custom code (trust_remote_code)"
