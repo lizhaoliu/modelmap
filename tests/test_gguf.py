@@ -416,3 +416,155 @@ def test_a_throttled_base_lookup_is_an_error_not_a_cached_fallback(monkeypatch):
     with pytest.raises(Exception) as e:
         extract_graph("o/tiny-gguf")
     assert is_rate_limited(e.value)
+
+
+# ------------------------------------------------- shards the names don't announce
+
+
+def _head(arch=None, split=None):
+    kv = {"general.architecture": arch} if arch else {}
+    if split:
+        kv.update({"split.no": split[0], "split.count": split[1], "split.tensors.count": 912})
+    return gguf.GGUFHeader(version=3, kv=kv, tensors=[])
+
+
+def _resolve(variants, heads, requested=None):
+    reads, notes = [], []
+    out = gguf.resolve_variant(variants, requested, lambda f: reads.append(f) or heads[f], notes)
+    return *out, reads, notes
+
+
+def test_a_shard_under_another_name_completes_its_model_and_is_no_variant_of_it():
+    """A repo that ships a model's largest table as its own download, in two
+    precisions: by name those are a "BF16" and a "Q8_0" variant, and Q8_0 won
+    the default pick — a map of one table. Their headers say what they are."""
+    files = [
+        "M-IQ2_S-00001-of-00002.gguf", "M-Q2_K_XL-00001-of-00002.gguf", "mmproj-M-BF16.gguf",
+        "ngram/M-ngram-BF16.gguf", "ngram/M-ngram-Q8_0.gguf",
+    ]
+    variants = gguf.variants_of(files)
+    assert list(variants) == ["IQ2_S", "Q2_K_XL", "BF16", "Q8_0"]  # what the names say
+    heads = {
+        files[0]: _head("qwen4exp", (0, 2)), files[1]: _head("qwen4exp", (0, 2)),
+        files[3]: _head(None, (1, 2)), files[4]: _head(None, (1, 2)),
+    }
+    label, shards, headers, offered, reads, notes = _resolve(variants, heads)
+    assert label == "IQ2_S" and shards == [files[0], files[4]]
+    assert headers[0].architecture == "qwen4exp" and gguf.is_tail(headers[1])
+    assert list(offered) == ["IQ2_S", "Q2_K_XL"]
+    assert sorted(reads) == sorted([files[0], files[3], files[4]])  # each once; the other variant not at all
+    assert notes == [
+        "IQ2_S: 2 shards — shard 2 of 2 is ngram/M-ngram-Q8_0.gguf, placed by its header (split.no) "
+        "rather than its name; the repo also offers that shard as BF16"
+    ]
+    # asked for by name, the other variant is completed the same way
+    label, shards, _, offered, reads, _ = _resolve(variants, heads, "Q2_K_XL")
+    assert shards == [files[1], files[4]] and list(offered) == ["IQ2_S", "Q2_K_XL"]
+    assert files[0] not in reads
+    # and the table itself, asked for by name, is still shown as the file it is
+    label, shards, headers, offered, _, notes = _resolve(variants, heads, "Q8_0")
+    assert label == "Q8_0" and shards == [files[4]] and list(offered) == list(variants)
+    assert notes == ["Q8_0 is shard 2 of 2 of a split model (its header says so) — a piece of a model, shown as the tensors it holds"]
+
+
+def test_names_that_say_it_all_cost_no_extra_header():
+    # one file per quant: only the picked one is read
+    variants = gguf.variants_of(["m-Q4_K_M.gguf", "m-Q8_0.gguf", "m-BF16.gguf"])
+    heads = {f: _head("qwen3") for fs in variants.values() for f in fs}
+    label, shards, _, offered, reads, notes = _resolve(variants, heads)
+    assert (label, shards, reads, notes) == ("Q4_K_M", ["m-Q4_K_M.gguf"], ["m-Q4_K_M.gguf"], [])
+    assert offered == variants
+    # shards named as shards: read once each, nothing else
+    files = ["m-Q4_K_M-00001-of-00002.gguf", "m-Q4_K_M-00002-of-00002.gguf", "m-Q8_0.gguf"]
+    variants = gguf.variants_of(files)
+    heads = {files[0]: _head("qwen3", (0, 2)), files[1]: _head(None, (1, 2)), files[2]: _head("qwen3")}
+    label, shards, _, offered, reads, notes = _resolve(variants, heads)
+    assert (label, shards, reads) == ("Q4_K_M", files[:2], files[:2]) and notes == ["Q4_K_M: 2 shards"]
+    assert offered == variants
+
+
+def test_a_split_with_pieces_missing_says_so_and_a_repo_of_tails_is_left_alone():
+    # the first shard counts three pieces; the repo holds one, and nothing else claims a place
+    variants = gguf.variants_of(["m-Q4_K_M-00001-of-00003.gguf", "m-Q8_0.gguf"])
+    heads = {"m-Q4_K_M-00001-of-00003.gguf": _head("qwen3", (0, 3)), "m-Q8_0.gguf": _head("qwen3")}
+    label, shards, _, offered, reads, notes = _resolve(variants, heads)
+    assert shards == ["m-Q4_K_M-00001-of-00003.gguf"] and offered == variants
+    assert notes == ["Q4_K_M: 1 shard — the header counts 3 shards and the repo holds 1 of them — the map covers those"]
+    # a piece that belongs to a different split (other count) is not borrowed
+    heads["m-Q8_0.gguf"] = _head(None, (1, 2))
+    assert _resolve(variants, heads)[1] == ["m-Q4_K_M-00001-of-00003.gguf"]
+    # nothing but later shards: the first pick stands, and all of them stay on offer
+    variants = gguf.variants_of(["t-Q8_0.gguf", "t-BF16.gguf"])
+    heads = {"t-Q8_0.gguf": _head(None, (1, 2)), "t-BF16.gguf": _head(None, (1, 2))}
+    label, shards, _, offered, _, notes = _resolve(variants, heads)
+    assert (label, shards) == ("Q8_0", ["t-Q8_0.gguf"]) and offered == variants
+    assert len(notes) == 1 and notes[0].startswith("Q8_0 is shard 2 of 2 of a split model")
+
+
+def _raw_gguf(kv, tensors) -> bytes:
+    return b"GGUF" + struct.pack("<I", 3) + struct.pack("<Q", len(tensors)) + struct.pack("<Q", len(kv)) + b"".join(kv) + b"".join(tensors)
+
+
+def test_a_model_split_across_oddly_named_files_is_mapped_whole(monkeypatch):
+    """End to end: the first shard alone is 9% short of the model its card
+    names, so the base-model check refused it; with the shard its header
+    counts, found under a name that announces nothing, the file is the model."""
+    from transformers import Qwen3Config
+
+    from modelmap import extract
+    from modelmap.extract import extract_graph
+
+    whole = build_gguf().replace(b"qwen3", b"zzzz9")
+    moved = _tensor("blk.1.ffn_down.weight", [128, 64], 14)
+    assert whole.count(moved) == 1
+    split = [_kv_u32("split.no", 0), _kv_u32("split.count", 2)]
+    # the first shard: everything but one block's largest matrix (tensor and kv counts fixed up by hand)
+    body = whole[24:].replace(moved, b"")
+    n_tensors, n_kv = struct.unpack("<QQ", whole[8:24])
+    first = b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", n_tensors - 1, n_kv + 2) + b"".join(split) + body
+    table = _raw_gguf([_kv_u32("split.no", 1), _kv_u32("split.count", 2)], [_tensor("blk.1.ffn_down.weight", [128, 64], 8)])
+    blobs = {"tiny-IQ2_S-00001-of-00002.gguf": first, "tables/tiny-table-Q8_0.gguf": table}
+
+    def fake_hub_fetcher(model_id, filename, revision, token):
+        fetch = lambda off, n: blobs[filename][off : off + n]  # noqa: E731
+        fetch.close = lambda: None
+        return fetch
+
+    listing = list(blobs)
+    monkeypatch.setattr(gguf, "hub_fetcher", fake_hub_fetcher)
+    monkeypatch.setattr(extract, "_list_files", lambda *a, **k: listing)
+    monkeypatch.setattr(extract, "_quantized_base", lambda *a, **k: "o/tiny")
+    tiny = dict(vocab_size=100, hidden_size=64, num_hidden_layers=2, intermediate_size=128,
+                num_attention_heads=4, num_key_value_heads=2, head_dim=16)
+    monkeypatch.setattr(extract.AutoConfig, "from_pretrained", classmethod(lambda cls, repo, **k: Qwen3Config(**tiny)))
+
+    d = extract_graph("o/tiny-gguf").to_json_dict()
+    assert d["fidelity"] in ("full", "structural") and d["architecture"] == "Qwen3ForCausalLM"
+    assert d["variant"] == "IQ2_S" and d["variants"] == ["IQ2_S"]
+    assert any("shard 2 of 2 is tables/tiny-table-Q8_0.gguf" in n for n in d["notes"])
+    by = {n["id"]: n for n in d["nodes"]}
+    assert by["model.layers.1.mlp.down_proj"]["dtype"] == "q8_0"  # the second file's own precision
+    assert by["model.layers.0.mlp.down_proj"]["dtype"] == "q4_k"
+    assert not any("weights view" in n for n in d["notes"])
+
+    # the table not uploaded (yet): the shard that is there does not add up, and the map says both things
+    listing.remove("tables/tiny-table-Q8_0.gguf")
+    d = extract_graph("o/tiny-gguf").to_json_dict()
+    assert d["fidelity"] == "weights"
+    assert any("the header counts 2 shards and the repo holds 1" in n for n in d["notes"])
+    assert any("does not match it" in n for n in d["notes"])
+
+
+def test_the_output_table_counts_whichever_shard_holds_it():
+    """A split file keeps its metadata in the first shard and its tensors
+    wherever they fell. Read from the first shard alone, a model whose output
+    table sits in the second looked like one with tied embeddings."""
+    whole = build_gguf()
+    out = _tensor("output.weight", [64, 100], 14)
+    n_tensors, n_kv = struct.unpack("<QQ", whole[8:24])
+    first = whole[:8] + struct.pack("<QQ", n_tensors - 1, n_kv) + whole[24:].replace(out, b"")
+    h1 = gguf.read_header(lambda off, n: first[off : off + n])
+    second = _raw_gguf([_kv_u32("split.no", 1), _kv_u32("split.count", 2)], [out])
+    h2 = gguf.read_header(lambda off, n: second[off : off + n])
+    assert gguf.config_from_header(h1)[0].tie_word_embeddings is True  # alone, that is all it can say
+    assert gguf.config_from_header(h1, [h2])[0].tie_word_embeddings is False
