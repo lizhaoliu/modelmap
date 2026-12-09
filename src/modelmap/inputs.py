@@ -62,6 +62,16 @@ def _main_input(model) -> str:
     return getattr(model, "main_input_name", "input_ids")
 
 
+def _float(model) -> torch.dtype:
+    """The floating type the model was built in. A checkpoint declared bf16 is
+    instantiated bf16, and its first conv refuses float32 features — on the
+    meta device as anywhere else."""
+    try:
+        return next(p.dtype for p in model.parameters() if p.is_floating_point())
+    except (StopIteration, AttributeError):
+        return torch.float32
+
+
 def _cfg(config, *keys, default=None):
     for k in keys:
         v = getattr(config, k, None)
@@ -78,22 +88,37 @@ def _pixel_shape(config) -> tuple[int, int, int, int]:
 
 
 def _mel_shape(config) -> tuple[int, int, int]:
-    ac = getattr(config, "audio_config", None) or config
+    # the audio encoder's own config when the model nests one (audio_config in
+    # audio-LLMs, encoder_config in the Conformer-style seq2seq families)
+    subs = [getattr(config, k, None) for k in ("audio_config", "encoder_config")]
+    ac = next((s for s in subs if s is not None and not isinstance(s, dict)
+               and _cfg(s, "num_mel_bins", "input_feat_per_channel") is not None), config)
     mel = _cfg(ac, "num_mel_bins", "input_feat_per_channel", default=80)
     frames = 2 * _cfg(ac, "max_source_positions", default=1500)  # Whisper: 30 s → 3000 frames
     return (1, mel, frames)
+
+
+def _mel_features(model, config) -> torch.Tensor:
+    """Dummy log-mel features in the layout the model's first convolution
+    takes. Whisper-style encoders open with a Conv1d over (batch, mel,
+    frames); Conformer-style ones (Parakeet, Cohere ASR) add a channel axis
+    and open with a one-channel Conv2d over (batch, frames, mel)."""
+    _, mel, frames = _mel_shape(config)
+    first = next((m for m in model.modules() if isinstance(m, (torch.nn.Conv1d, torch.nn.Conv2d))), None)
+    time_first = isinstance(first, torch.nn.Conv2d) and first.in_channels == 1
+    return torch.zeros((1, frames, mel) if time_first else (1, mel, frames), device="meta", dtype=_float(model))
 
 
 # ----------------------------------------------------------------- built-ins
 
 @register_input_builder("image", lambda m, c: _main_input(m) == "pixel_values")
 def _image(model, config, seq_len):
-    return {"pixel_values": torch.zeros(_pixel_shape(config), device="meta")}
+    return {"pixel_values": torch.zeros(_pixel_shape(config), device="meta", dtype=_float(model))}
 
 
 @register_input_builder("audio-waveform", lambda m, c: _main_input(m) == "input_values")
 def _waveform(model, config, seq_len):
-    return {"input_values": torch.zeros((1, 16000), device="meta")}
+    return {"input_values": torch.zeros((1, 16000), device="meta", dtype=_float(model))}
 
 
 @register_input_builder(
@@ -103,14 +128,14 @@ def _waveform(model, config, seq_len):
 def _speech_seq2seq(model, config, seq_len):
     # Whisper & friends: log-mel features in, decoder token ids out
     return {
-        "input_features": torch.zeros(_mel_shape(config), device="meta"),
+        "input_features": _mel_features(model, config),
         "decoder_input_ids": _ids(seq_len),
     }
 
 
 @register_input_builder("audio-features", lambda m, c: _main_input(m) == "input_features")
 def _audio_features(model, config, seq_len):
-    return {"input_features": torch.zeros(_mel_shape(config), device="meta")}
+    return {"input_features": _mel_features(model, config)}
 
 
 @register_input_builder(
