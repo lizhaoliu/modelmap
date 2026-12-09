@@ -119,6 +119,38 @@ def test_variants_and_choice():
     assert gguf.variants_of(["model.safetensors"]) == {}
 
 
+def test_the_same_file_name_in_two_folders_is_two_variants():
+    """A repo kept an earlier upload under a dated folder. Grouped by file
+    name alone, the root's two Q4_K_M shards and the folder's single-file
+    Q4_K_M became "Q4_K_M: 3 shards" — twice the model, which then matched
+    nothing (AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF, 112.8B)."""
+    from modelmap.ids import parse_model_id
+
+    files = [
+        "M-AD-IQ3_S-00001-of-00002.gguf", "M-AD-IQ3_S-00002-of-00002.gguf",
+        "M-AD-Q4_K_M-00001-of-00002.gguf", "M-AD-Q4_K_M-00002-of-00002.gguf",
+        "Archive 2026/gguf/M-AD-IQ3_S-00001-of-00002.gguf", "Archive 2026/gguf/M-AD-IQ3_S-00002-of-00002.gguf",
+        "Archive 2026/gguf/M-AD-Q4_K_M.gguf", "Archive 2026/gguf/M-AD-Q5_K_M.gguf",
+    ]
+    v = gguf.variants_of(files)
+    # the root comes first and keeps the plain labels, though "A" sorts before "M"
+    assert list(v) == ["IQ3_S", "Q4_K_M", "Archive-2026-gguf-IQ3_S", "Archive-2026-gguf-Q4_K_M", "Q5_K_M"]
+    assert v["Q4_K_M"] == files[2:4] and v["Archive-2026-gguf-Q4_K_M"] == [files[6]]
+    assert v["Archive-2026-gguf-IQ3_S"] == files[4:6]
+    assert v["Q5_K_M"] == [files[7]]  # found in one folder only: nothing to tell apart
+    assert gguf.choose_variant(v, None) == "Q4_K_M" and gguf.choose_variant(v, "q4_k_m") == "Q4_K_M"
+    for label in v:  # every label can be typed after "owner/name:"
+        assert parse_model_id(f"o/n:{label}").variant == label
+    # no copy at the root: each folder's is named for its folder
+    v = gguf.variants_of(["v1/m-Q4_K_M.gguf", "v2/m-Q4_K_M.gguf"])
+    assert v == {"v1-Q4_K_M": ["v1/m-Q4_K_M.gguf"], "v2-Q4_K_M": ["v2/m-Q4_K_M.gguf"]}
+    # a very deep folder still yields a label the id grammar takes
+    deep = "/".join(["some-long-folder-name"] * 5)
+    v = gguf.variants_of(["m-Q4_K_M.gguf", f"{deep}/m-Q4_K_M.gguf"])
+    other = next(k for k in v if k != "Q4_K_M")
+    assert other.endswith("-Q4_K_M") and parse_model_id(f"o/n:{other}").variant == other
+
+
 def test_projector_ggufs_are_not_model_variants():
     """A VLM's GGUF repo holds the language model *and* an mmproj file (vision
     tower + projector). The projector's quant token used to win the default
