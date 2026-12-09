@@ -347,17 +347,22 @@ def variants_of(files: list[str]) -> dict[str, list[str]]:
     """Group a repo's *.gguf files into variants keyed by quant label
     ("Q4_K_M"); shards of one variant group together. Files whose name has
     no recognizable quant token are keyed by their distinguishing stem.
-    Projector files are left out unless they are all the repo holds."""
+    Projector files are left out unless they are all the repo holds.
+
+    Shards share a folder: the same file name in two folders is two variants
+    (a repo that keeps an earlier upload under "old/"), never three shards of
+    one. The copy at the root keeps the plain label and comes first; the
+    others carry their folder in the label."""
     ggufs = sorted(f for f in files if f.lower().endswith(".gguf"))
     if not ggufs:
         return {}
     companions = set(companions_of(ggufs))
     if len(companions) < len(ggufs):
         ggufs = [f for f in ggufs if f not in companions]
-    by_stem: dict[str, list[str]] = {}
+    groups: dict[tuple[str, str], list[str]] = {}
     for f in ggufs:
-        by_stem.setdefault(_stem(f), []).append(f)
-    stems = list(by_stem)
+        groups.setdefault((f.rpartition("/")[0], _stem(f)), []).append(f)
+    stems = list(dict.fromkeys(s for _, s in groups))
     labels: dict[str, str] = {}
     for s in stems:
         m = _QUANT.search(s)
@@ -367,18 +372,25 @@ def variants_of(files: list[str]) -> dict[str, list[str]]:
     for l in labels.values():
         counts[l] = counts.get(l, 0) + 1
     prefix = os.path.commonprefix(stems) if len(stems) > 1 else ""
+    folders: dict[str, int] = {}
+    for _, s in groups:
+        folders[s] = folders.get(s, 0) + 1
     out: dict[str, list[str]] = {}
-    for s in stems:
+    # shallowest first: the root's files are the repo's main offer
+    for d, s in sorted(groups, key=lambda g: (g[0].count("/") + 1 if g[0] else 0, ggufs.index(groups[g][0]))):
         l = labels[s]
         if not l or counts[l] > 1:
             l = s[len(prefix):].strip("-._ ") or s
-        # still colliding (e.g. identical stems in sub-folders): disambiguate
+        if d and folders[s] > 1:
+            # a label is typed after "owner/name:", so it stays within that grammar
+            l = (re.sub(r"[^\w.\-]+", "-", d).strip("-._") + "-" + l)[-64:].lstrip("-._")
+        # still colliding: disambiguate
         key = l
         i = 2
         while key in out:
             key = f"{l}#{i}"
             i += 1
-        out[key] = sorted(by_stem[s], key=_shard_no)
+        out[key] = sorted(groups[(d, s)], key=_shard_no)
     return out
 
 
