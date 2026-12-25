@@ -103,11 +103,13 @@ def test_planner_tp_pp_fits_and_max_context():
     assert len(two.stages) == 2 and two.stages[0].layers[0] == 0 and two.stages[1].layers[1] == 35
     assert two.stages[0].layer_count + two.stages[1].layer_count == 36
     assert two.stages[0].boundary_bytes_out == 4096 * 4096 * 2  # B·T·hidden·bytes
-    assert two.max_context_tokens > one.max_context_tokens
+    assert two.memory_context_tokens > one.memory_context_tokens
+    # 24 GB leaves room for more tokens than the model was made for: its own limit is the answer
+    assert one.memory_context_tokens > 40960 and one.max_context_tokens == 40960
     tp2 = plan_serving(doc, PlanRequest(gpus=2, gpu_memory_gb=24, tp=2, pp=1, T=4096))
     assert abs(tp2.stages[0].weight_bytes_per_gpu - one.stages[0].weight_bytes_per_gpu / 2) < 1
     tiny = plan_serving(doc, PlanRequest(gpus=1, gpu_memory_gb=8, T=4096))
-    assert not tiny.fits and tiny.max_context_tokens == 0
+    assert not tiny.fits and tiny.max_context_tokens == 0 and tiny.memory_context_tokens == 0
     # MoE: DeepSeek-style two stacks still partition to all 61 layers
     ds = plan_serving(load("deepseek-v3.1"), PlanRequest(gpus=8, gpu_memory_gb=80, tp=1, pp=8, T=4096))
     assert sum(s.layer_count for s in ds.stages) == 61

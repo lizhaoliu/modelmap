@@ -14,13 +14,15 @@ const req = (o: Partial<PlanRequest>): PlanRequest => ({
 describe('serving planner', () => {
   const doc = load('qwen3-8b')
   const index = buildIndex(doc)
-  it('single 24 GB GPU fits Qwen3-8B at T=4096 and reports a KV-limited max context', () => {
+  it('single 24 GB GPU fits Qwen3-8B at T=4096 and reports a max context the model allows', () => {
     const one = planServing(doc, index, req({}))
     expect(one.fits).toBe(true)
     expect(one.stages).toHaveLength(1)
     expect(one.weightBytes).toBeGreaterThan(15e9)
     expect(one.weightBytes).toBeLessThan(17e9)
-    expect(one.maxContextTokens).toBeGreaterThan(4096)
+    // 24 GB leaves room for more tokens than the model was made for: its own limit is the answer
+    expect(one.memoryContextTokens).toBeGreaterThan(40960)
+    expect(one.maxContextTokens).toBe(40960)
   })
   it('pp=2 splits the 36 layers into contiguous halves with B·T·hidden·bytes boundary traffic', () => {
     const two = planServing(doc, index, req({ gpus: 2, pp: 2 }))
@@ -30,7 +32,7 @@ describe('serving planner', () => {
     expect(two.stages[0].layerCount + two.stages[1].layerCount).toBe(36)
     expect(two.stages[0].boundaryBytesOut).toBe(4096 * 4096 * 2)
     const one = planServing(doc, index, req({}))
-    expect(two.maxContextTokens).toBeGreaterThan(one.maxContextTokens)
+    expect(two.memoryContextTokens).toBeGreaterThan(one.memoryContextTokens)
   })
   it('tp=2 halves per-GPU weights; an 8 GB GPU does not fit', () => {
     const one = planServing(doc, index, req({}))

@@ -42,7 +42,10 @@ export interface Plan {
   kvBytes: number
   actBytes: number
   perGpuCapacityBytes: number
+  /** largest T that fits at B, within the model's own context limit */
   maxContextTokens: number
+  /** the same without that limit: what the memory alone would hold */
+  memoryContextTokens: number
   notes: string[]
 }
 
@@ -51,6 +54,11 @@ export const GPU_PRESETS: [string, number][] = [
   ['L4 24GB', 24], ['A10G 24GB', 24], ['RTX 4090 24GB', 24], ['RTX 3090 24GB', 24], ['RTX 5090 32GB', 32],
   ['MI300X 192GB', 192], ['B200 180GB', 180], ['T4 16GB', 16],
 ]
+
+/** the longest sequence the config declares the model for */
+export function modelContext(doc: GraphDoc): number | null {
+  return num(textConfig(doc), 'max_position_embeddings', 'n_positions') || null
+}
 
 const num = (c: Record<string, unknown>, ...keys: string[]) => {
   for (const k of keys) if (typeof c[k] === 'number') return c[k] as number
@@ -155,6 +163,8 @@ export function planServing(doc: GraphDoc, index: GraphIndex, req: PlanRequest):
   )
   return {
     request: req, fits, stages, weightBytes: rep.root.paramBytes, kvBytes: rep.root.kvPerToken * tokens,
-    actBytes: largestAct, perGpuCapacityBytes: cap, maxContextTokens, notes,
+    actBytes: largestAct, perGpuCapacityBytes: cap,
+    maxContextTokens: Math.min(maxContextTokens, modelContext(doc) ?? maxContextTokens),
+    memoryContextTokens: maxContextTokens, notes,
   }
 }
