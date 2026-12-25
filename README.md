@@ -17,11 +17,15 @@ Design doc: [docs/design.html](docs/design.html) · API (REST · Python · CLI �
 
 ## Run it
 
-```bash
-# one-off, nothing to install (pins the CPU torch wheel instead of the 2.5 GB CUDA one)
-uvx --index https://download.pytorch.org/whl/cpu modelmap        # opens http://127.0.0.1:7860
+> **modelmap is not on PyPI.** The package of that name there is an unrelated project, so a plain
+> `uvx modelmap` or `pip install modelmap` gets you something else. Use one of the ways below.
 
-# from a checkout
+```bash
+# the CLI and the MCP server, nothing to install (pins the CPU torch wheel instead of the 2.5 GB CUDA one)
+uvx --index https://download.pytorch.org/whl/cpu \
+    --from git+https://github.com/lizhaoliu/modelmap modelmap plan Qwen/Qwen3-8B --gpu-memory 24
+
+# with the web UI: from a checkout
 uv sync && (cd web && npm install && npm run build)
 uv run modelmap                       # serve + open browser
 uv run modelmap ./my-finetune         # …opening a local checkpoint (dir, .safetensors or .gguf)
@@ -30,15 +34,14 @@ uv run modelmap dump Qwen/Qwen3-8B -f md          # graph as JSON / CSV / Markdo
 uv run modelmap cost Qwen/Qwen3-8B-GGUF:Q4_K_M    # headline numbers for a quantized variant
 uv run modelmap plan Qwen/Qwen3-8B --gpus 2 --gpu-memory 24 --pp 2 -T 32768   # does it fit?
 uv run modelmap diff Qwen/Qwen2.5-7B Qwen/Qwen3-8B
-uv run modelmap mcp                   # MCP server for Claude Code / Cursor (pip install 'modelmap[mcp]')
+uv run modelmap mcp                   # MCP server for Claude Code / Cursor (uv sync --extra mcp)
 
 # container (non-root, read-only rootfs, capabilities dropped)
 docker compose up --build
 ```
 
-`uvx modelmap` needs the package on PyPI (`uv publish`); until then install from GitHub:
-`uvx --index https://download.pytorch.org/whl/cpu --from modelmap@git+https://github.com/lizhaoliu/modelmap modelmap`
-(add `[mcp]` → `modelmap[mcp]@git+…` for the MCP server). CI also attaches a wheel to each GitHub release.
+Installed from GitHub, modelmap has every command and the API but not the web UI, whose build is not in the
+repository; for the MCP server write `--from "modelmap[mcp]@git+https://github.com/lizhaoliu/modelmap"`.
 
 ## What you get
 
@@ -133,6 +136,8 @@ docker compose up --build
 - **Find anything** — press `/` on a map to search modules by path or class (`k_norm`, `layers.17`, `RMSNorm`);
   Enter opens every ancestor and frames the module. Deep links (`?sel=model.layers.0.mlp.down_proj`) do the same.
   Double-click opens a container (and a leaf now tells you it is one).
+- **Swap the host.** On a model's Hugging Face page, change `huggingface.co` to `modelmap.cc` in the address bar —
+  [`modelmap.cc/Qwen/Qwen3-8B`](https://modelmap.cc/Qwen/Qwen3-8B) opens its map, file-tree links included.
 - **Any public repo.** Text LLMs (dense and MoE), encoder-decoders (T5/BART), speech (Whisper),
   BERT, ViT, vision-language and audio-language (the encoder tower and
   its projector are traced too — on the meta device when possible, otherwise via a depth-1 CPU

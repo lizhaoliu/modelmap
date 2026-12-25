@@ -1,6 +1,6 @@
 """modelmap CLI.
 
-  modelmap [PATH]          serve + open the browser (the `uvx modelmap` experience);
+  modelmap [PATH]          serve + open the browser;
                            with a local checkpoint PATH, open it directly
   modelmap serve           run the server (--host --port --open --warm --no-local)
   modelmap dump <id>       extract a model to JSON / CSV / Markdown / DOT
@@ -140,7 +140,7 @@ def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s", stream=sys.stderr)
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
-    if args.cmd is None:  # bare `modelmap [PATH]`: the uvx experience
+    if args.cmd is None:  # bare `modelmap [PATH]`
         open_path = _norm_id(bare_path) if bare_path else None
         if bare_path and not (open_path or "").startswith(LOCAL_PREFIX):
             parser.error(f"{bare_path}: no such file or directory (use `modelmap serve` for the bare server)")

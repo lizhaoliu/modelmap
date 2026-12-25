@@ -55,8 +55,9 @@ curl -s "https://modelmap.cc/api/compare?a=Qwen/Qwen2.5-7B&b=Qwen/Qwen3-8B" | jq
 ## CLI
 
 ```bash
-uvx --index https://download.pytorch.org/whl/cpu modelmap              # serve + open the browser
-#  (not on PyPI yet: add  --from modelmap@git+https://github.com/lizhaoliu/modelmap)
+# not on PyPI — the `modelmap` there is an unrelated project; run it from GitHub:
+alias modelmap="uvx --index https://download.pytorch.org/whl/cpu --from git+https://github.com/lizhaoliu/modelmap modelmap"
+modelmap                                                                 # serve + open the browser (the web UI needs a checkout or Docker)
 modelmap ./my-finetune                                                   # open a local checkpoint
 modelmap dump Qwen/Qwen3-8B -f md -o -                                   # json | csv | md | dot (to stdout with -o -)
 modelmap dump Qwen/Qwen3-8B-GGUF:Q8_0 -f csv --leaves-only
@@ -89,7 +90,7 @@ text, media_type = render(doc, "md")                           # csv | md | json
 ## MCP server (for coding agents)
 
 ```bash
-# until the package is on PyPI, install straight from GitHub (the CPU torch index keeps it small):
+# straight from GitHub: `modelmap` on PyPI is an unrelated project (the CPU torch index keeps it small)
 MM="uvx --index https://download.pytorch.org/whl/cpu --from modelmap[mcp]@git+https://github.com/lizhaoliu/modelmap modelmap"
 claude mcp add modelmap -- $MM mcp                                # local extraction (needs torch, ~1 min first run)
 claude mcp add modelmap -- $MM mcp --remote https://modelmap.cc  # delegate to the hosted API
@@ -97,7 +98,6 @@ claude mcp add modelmap -- $MM mcp --remote https://modelmap.cc  # delegate to t
 
 Cursor / Windsurf / others: command `uvx`, args `["--index", "https://download.pytorch.org/whl/cpu", "--from",
 "modelmap[mcp]@git+https://github.com/lizhaoliu/modelmap", "modelmap", "mcp", "--remote", "https://modelmap.cc"]`. Transport: stdio.
-Once published to PyPI the `--from` becomes just `modelmap[mcp]`.
 
 Tools: `describe_model` (includes the `recipe`), `estimate_cost`, `plan_serving` (pass `gpu: "A100 80GB"` for tok/s
 estimates, `weights: "int4"` to plan a quantized deployment), `plan_finetune` (full/LoRA/QLoRA memory + largest

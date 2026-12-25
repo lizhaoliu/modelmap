@@ -7,6 +7,9 @@ import { estimateThroughput, planTraining, type TrainRequest } from '../analytic
 import { fmtParams } from '../fmt'
 import { useStore } from '../store'
 
+// from GitHub, spelled out: `modelmap` on PyPI is somebody else's package
+const CLI = 'uvx --index https://download.pytorch.org/whl/cpu --from git+https://github.com/lizhaoliu/modelmap modelmap'
+
 /** "fit?" — the serving planner (design doc §17): does this model fit on my
  *  GPUs, how would TP/PP split it, and how much context is left for KV. */
 export function Planner({ onClose }: { onClose: () => void }) {
@@ -50,8 +53,8 @@ export function Planner({ onClose }: { onClose: () => void }) {
   const pct = (b: number) => (cap > 0 ? Math.min(100, (b / cap) * 100) : 0)
   const cmd =
     s.mode === 'serve'
-      ? `uvx modelmap plan ${doc.model_id} --gpus ${s.gpus} --gpu-memory ${s.mem} --tp ${s.tp} --pp ${s.pp} -T ${a.T} -B ${a.B} --dtype ${a.dtypeLabel}${a.weightBytes != null ? ` --weights ${a.weights}` : ''} --gpu "${s.gpuName}"`
-      : `uvx modelmap train ${doc.model_id} --method ${s.method}${s.method !== 'full' ? ` --rank ${s.rank} --targets ${s.targets}` : ''} --optimizer ${s.optim} --gpus ${s.gpus} --gpu-memory ${s.mem} --sharding ${s.sharding} -T ${a.T} -B ${a.B} --gpu "${s.gpuName}"`
+      ? `${CLI} plan ${doc.model_id} --gpus ${s.gpus} --gpu-memory ${s.mem} --tp ${s.tp} --pp ${s.pp} -T ${a.T} -B ${a.B} --dtype ${a.dtypeLabel}${a.weightBytes != null ? ` --weights ${a.weights}` : ''} --gpu "${s.gpuName}"`
+      : `${CLI} train ${doc.model_id} --method ${s.method}${s.method !== 'full' ? ` --rank ${s.rank} --targets ${s.targets}` : ''} --optimizer ${s.optim} --gpus ${s.gpus} --gpu-memory ${s.mem} --sharding ${s.sharding} -T ${a.T} -B ${a.B} --gpu "${s.gpuName}"`
 
   return (
     <div className="mm-pop mm-planner" role="dialog" aria-label="Serving planner" ref={ref}>
