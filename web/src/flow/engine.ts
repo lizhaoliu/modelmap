@@ -14,7 +14,8 @@ export interface FlowApi {
   stepBeat: (delta: number) => void
 }
 
-const TRAVEL_FRAC = 0.35 // first part of a beat travels; the rest dwells
+/** the first part of a beat travels, the rest waits: long stops don't make a slow pulse */
+const travel = (dur: number) => Math.min(0.45, dur * 0.6)
 
 /** One rAF clock drives everything: the pulse moves via direct DOM transforms
  *  and node highlighting via classList — React only re-renders on beat
@@ -70,13 +71,14 @@ export function useFlowEngine(
       }
       const b = beats[idx]
       const prev = idx > 0 ? beats[idx - 1] : null
-      const p = (tt - b.start) / b.dur
+      const p = tt - b.start
+      const way = travel(b.dur)
       let pos = center(b.node)
-      if (prev && prev.node !== b.node && p < TRAVEL_FRAC) {
+      if (prev && prev.node !== b.node && p < way) {
         const a = center(prev.node)
         const z = center(b.node)
         if (a && z) {
-          const k = p / TRAVEL_FRAC
+          const k = p / way
           pos = { x: a.x + (z.x - a.x) * k, y: a.y + (z.y - a.y) * k }
         }
       }

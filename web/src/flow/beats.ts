@@ -1,4 +1,5 @@
 import type { GraphDoc, GraphIndex } from '../types'
+import { caption, isPassing } from './captions'
 
 /** One animation beat: the pulse dwells on a visible node, showing real
  *  tensor shapes from the trace. Consecutive trace steps that land on the
@@ -7,6 +8,7 @@ import type { GraphDoc, GraphIndex } from '../types'
  *  ("layer 12 / 36") instead of expanding into 36× the beats. */
 export interface BeatMember {
   index: string
+  /** which layer of the whole stack, and how many there are */
   ordinal: number
   count: number
 }
@@ -14,6 +16,10 @@ export interface BeatMember {
 export interface Beat {
   node: string
   member?: BeatMember
+  /** run through without a stop (norms, position signals): the caption of the last stop stays */
+  passing?: boolean
+  /** one more layer like the one just shown: only the counter moves */
+  again?: boolean
   inShapes: number[][]
   outShapes: number[][]
   start: number
@@ -25,15 +31,15 @@ export interface FlowScript {
   total: number
 }
 
-const LEAF_DWELL = 0.9 // seconds per ordinary beat at 1×
-const STACK_BUDGET = 8 // seconds across ALL repeat-member beats at 1×
-const MIN_BEAT = 0.05
-// An opened block is walked once, at reading speed, on the stack's first
-// pass; every later pass is a single beat on the block as a whole. Walking
-// the internals on all N passes would squeeze N × (parts of a block) beats
-// into the stack's budget — 144 beats in 8 s for a 36-layer model, captions
-// and micro-views changing eighteen times a second.
-const DETAIL_DWELL = 0.8
+// Time goes to what there is to understand (§33). A stop lasts as long as its
+// sentence takes to read; what lies between stops is passed; and a layer is
+// shown once — an opened block part by part — with the rest of the stack
+// counted on the stack as a whole. (Lighting each design of a mixed stack in
+// turn would flash ten times a second.)
+const PASSING = 0.35 // seconds, at 1×
+const STACK_BUDGET = 2 // for all the further layers of one stack
+const MIN_BEAT = 0.02
+const dwell = (text: string) => Math.min(5.5, Math.max(1.4, 0.6 + 0.2 * text.split(/\s+/).length))
 
 export function buildFlowScript(
   doc: GraphDoc,
@@ -54,6 +60,9 @@ export function buildFlowScript(
     return true
   }
 
+  const layersIn = (stack: string) =>
+    (index.children.get(stack) ?? []).reduce((n, k) => n + (index.repeatByRep.get(k.id)?.count ?? 1), 0)
+
   const climbToVisible = (id: string): string | null => {
     let cur = id
     while (cur !== '') {
@@ -67,11 +76,13 @@ export function buildFlowScript(
    *  the representative ("layers.12.x" → "layers.0.x") before climbing. */
   const mapNode = (
     tid: string,
-  ): { vid: string; key: string | null; member?: BeatMember; detail?: boolean } | null => {
+  ): { vid: string; key: string | null; member?: BeatMember; stack?: string; nth?: number } | null => {
     let id = tid
     let member: BeatMember | undefined
     let key: string | null = null
     let rep: string | null = null // the outermost stack's representative block
+    let stack: string | undefined
+    let nth = 0
     let changed = true
     while (changed) {
       changed = false
@@ -82,9 +93,12 @@ export function buildFlowScript(
         const ordinal = r.members.indexOf(seg)
         if (ordinal === -1) continue
         if (!member) {
-          member = { index: seg, ordinal: ordinal + 1, count: r.count }
+          const n = Number(seg)
+          member = { index: seg, ordinal: Number.isInteger(n) ? n + 1 : ordinal + 1, count: layersIn(r.parent) }
           key = `${r.parent}#${seg}`
           rep = r.representative
+          stack = r.parent
+          nth = ordinal + 1
         }
         const repLeaf = r.representative.slice(pfx.length)
         if (seg !== repLeaf) {
@@ -93,19 +107,19 @@ export function buildFlowScript(
         }
       }
     }
-    // the representative block is open on screen: its parts carry the first
-    // pass, the block as a whole stands for each later one
-    const opened = member != null && rep != null && expanded.has(rep) && isVisible(rep) && index.byId.has(rep)
-    if (opened && member!.ordinal > 1) return { vid: rep!, key, member }
+    // the layers are on screen one design each: the first of a design is shown
+    // there, every further one is counted on the stack
+    if (stack != null && nth > 1 && rep != null && isVisible(rep) && index.byId.has(stack)) return { vid: stack, key, member, stack, nth }
     const vid = climbToVisible(id)
     if (vid == null || vid === '') return null
     // expanded containers don't dwell — their internals carry the animation
     const kids = index.children.get(vid) ?? []
     if (kids.length && expanded.has(vid)) return null
-    return { vid, key, member, detail: opened }
+    return { vid, key, member, stack, nth }
   }
 
-  type Run = Beat & { _key: string | null; _detail?: boolean }
+  type Run = Beat & { _key: string | null; _stack?: string }
+  const shown = new Set<string>()
   const runs: Run[] = []
   for (const t of doc.trace) {
     const m = mapNode(t.node)
@@ -123,17 +137,34 @@ export function buildFlowScript(
       start: 0,
       dur: 0,
       _key: m.key,
-      _detail: m.detail,
+      _stack: m.stack,
     })
+    // nothing is explained twice. Coming back to the stack, or to a closed box
+    // around it, is one more layer; coming back to any other part is passing
+    const r = runs[runs.length - 1]
+    const holdsStack = m.stack != null && (m.vid === m.stack || m.stack.startsWith(m.vid + '.'))
+    r.again = holdsStack && ((m.nth ?? 0) > 1 || shown.has(m.vid))
+    r.passing = !r.again && shown.has(m.vid)
+    shown.add(m.vid)
   }
 
-  const stackCount = runs.filter((b) => b.member && !b._detail).length
-  const stackDur = stackCount ? Math.max(STACK_BUDGET / stackCount, MIN_BEAT) : 0
+  const further: Record<string, number> = {}
+  for (const b of runs) if (b.again) further[b._stack!] = (further[b._stack!] ?? 0) + 1
   let t = 0
   for (const b of runs) {
-    b.dur = b._detail ? DETAIL_DWELL : b.member ? stackDur : LEAF_DWELL
+    const node = index.byId.get(b.node)!
+    b.passing ||= !b.again && isPassing(node, doc, index)
+    b.dur = b.again ? Math.max(STACK_BUDGET / further[b._stack!], MIN_BEAT)
+      : b.passing ? PASSING : dwell(caption(node, doc, index, b) ?? '')
     b.start = t
     t += b.dur
   }
-  return { beats: runs.map(({ _key, _detail, ...b }) => b), total: t }
+  // two or three further layers go by faster than a sentence about them
+  for (let i = 0; i < runs.length; ) {
+    let j = i
+    while (j < runs.length && runs[j].again) j++
+    if (j > i && runs[j - 1].start + runs[j - 1].dur - runs[i].start < 1) for (let k = i; k < j; k++) runs[k].passing = true
+    i = j + 1
+  }
+  return { beats: runs.map(({ _key, _stack, ...b }) => b), total: t }
 }

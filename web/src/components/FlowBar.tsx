@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { leafName } from '../fmt'
 import type { FlowScript } from '../flow/beats'
 import { caption } from '../flow/captions'
@@ -26,51 +26,48 @@ export function FlowBar({ script, api }: { script: FlowScript; api: FlowApi }) {
   const play = useFlowStore((s) => s.play)
   const pause = useFlowStore((s) => s.pause)
   const setSpeed = useFlowStore((s) => s.setSpeed)
-  const follow = useFlowStore((s) => s.follow)
-  const setFollow = useFlowStore((s) => s.setFollow)
+  const detail = useFlowStore((s) => s.detail)
+  const setDetail = useFlowStore((s) => s.setDetail)
   const deactivate = useFlowStore((s) => s.deactivate)
   const doc = useStore((s) => s.doc)
   const index = useStore((s) => s.index)
-  const [showMicro, setShowMicro] = useState(() => localStorage.getItem('mm-micro') !== '0')
 
-  const beat = script.beats[Math.min(beatIdx, script.beats.length - 1)]
+  const at = Math.min(beatIdx, script.beats.length - 1)
+  const now = script.beats[at]
+  // while it plays, what is said at a stop stands until the next one; paused
+  // on a part in between, the part gets its own words
+  let said = at
+  if (playing) while (said > 0 && script.beats[said].passing) said--
+  const beat = script.beats[said]?.passing ? now : script.beats[said]
   const node = beat && index ? index.byId.get(beat.node) : undefined
   const micro = useMemo(
-    () => (node && doc && index && beat ? buildMicro(node, doc, index, beat) : null),
-    [node, doc, index, beat],
+    () => (detail && node && doc && index && beat && !beat.again ? buildMicro(node, doc, index, beat) : null),
+    [detail, node, doc, index, beat],
   )
 
-  if (!active || !doc || !index || !script.beats.length || !beat) return null
+  if (!active || !doc || !index || !script.beats.length || !beat || !now) return null
   const inShape = beat.inShapes[0]
   const outShape = beat.outShapes[0]
 
-  const toggleMicro = () => {
-    localStorage.setItem('mm-micro', showMicro ? '0' : '1')
-    setShowMicro(!showMicro)
-  }
-
   return (
     <div className="mm-flowbar-wrap">
-      {micro && showMicro && (
-        <MicroView key={beatIdx} script={micro} beatDur={beat.dur} elapsed={Math.max(0, tCoarse - beat.start)} />
+      {micro && (
+        <MicroView key={said} script={micro} beatDur={beat.dur} elapsed={Math.max(0, tCoarse - beat.start)} />
       )}
       <div className="mm-hud">
         <span className="mm-hud-name">{leafName(beat.node)}</span>
-        {beat.member && (
+        {now.member && (
           <span className="mm-hud-member">
-            layer {beat.member.ordinal} / {beat.member.count}
+            layer {now.member.ordinal} / {now.member.count}
           </span>
         )}
-        <span className="mm-hud-shapes">
-          {inShape ? <Shape shape={inShape} labels={index.dimLabels} batch={index.traceBatch} /> : '—'}{' '}
-          <span className="mm-hud-arrow">→</span>{' '}
-          {outShape ? <Shape shape={outShape} labels={index.dimLabels} batch={index.traceBatch} /> : '—'}
-        </span>
-        {node && <span className="mm-hud-caption">{caption(node, doc, beat)}</span>}
-        {micro && (
-          <button className="mm-hud-micro-toggle" onClick={toggleMicro} title="Show the inner steps of this module">
-            {showMicro ? 'hide detail' : 'show detail'}
-          </button>
+        {node && <span className="mm-hud-caption">{caption(node, doc, index, beat) ?? node.cls}</span>}
+        {detail && (
+          <span className="mm-hud-shapes">
+            {inShape ? <Shape shape={inShape} labels={index.dimLabels} batch={index.traceBatch} /> : '—'}{' '}
+            <span className="mm-hud-arrow">→</span>{' '}
+            {outShape ? <Shape shape={outShape} labels={index.dimLabels} batch={index.traceBatch} /> : '—'}
+          </span>
         )}
       </div>
       <div className="mm-flowbar">
@@ -95,9 +92,6 @@ export function FlowBar({ script, api }: { script: FlowScript; api: FlowApi }) {
         <span className="mm-flow-time">
           {fmtTime(tCoarse)} / {fmtTime(total)}
         </span>
-        <span className="mm-flow-step">
-          beat {beatIdx + 1}/{script.beats.length}
-        </span>
         {doc.fidelity === 'structural' && (
           <span className="mm-flow-approx" title={doc.notes.join('\n')}>
             approximate order
@@ -111,11 +105,12 @@ export function FlowBar({ script, api }: { script: FlowScript; api: FlowApi }) {
           {speed}×
         </button>
         <button
-          className={`mm-btn mm-flow-follow ${follow ? 'is-on' : ''}`}
-          onClick={() => setFollow(!follow)}
-          title="Camera follows the pulse (panning by hand turns this off)"
+          className={`mm-btn mm-flow-detail ${detail ? 'is-on' : ''}`}
+          onClick={() => setDetail(!detail)}
+          aria-pressed={detail}
+          title="Tensor shapes, and the steps inside each part"
         >
-          follow
+          details
         </button>
         <button className="mm-btn" onClick={deactivate} title="Exit flow mode (Esc)">
           ✕

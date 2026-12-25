@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { useFlowStore } from '../flow/flowStore'
 import { useStore } from '../store'
 import { useIsMobile } from '../useMobile'
 import { leafName } from '../fmt'
@@ -19,6 +20,11 @@ export function Sheet({ children, title }: { children: ReactNode; title?: string
     window.addEventListener('mm:sheet-close', close)
     return () => window.removeEventListener('mm:sheet-close', close)
   }, [])
+  // so does the sheet itself when a replay starts: it is the map's turn
+  const flowing = useFlowStore((s) => s.active)
+  useEffect(() => {
+    if (flowing) setOpen(false)
+  }, [flowing])
   // the sheet takes real layout space: ask canvases to refit after it animates
   useEffect(() => {
     if (!mobile) return

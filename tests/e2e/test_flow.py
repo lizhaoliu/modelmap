@@ -19,14 +19,22 @@ with sync_playwright() as p:
     page.wait_for_selector(".mm-hud", timeout=5000)
     hud = page.locator(".mm-hud").inner_text()
     check("flow starts at wte", "wte" in hud, hud.replace("\n", " · ")[:90])
-    check("HUD shows labeled trace shapes", "[1 batch × 7 seq]" in hud and "768 hidden" in hud)
-    check("HUD shows caption", "look up each token" in hud)
+    check("HUD says it in plain words", "Turns each token into 768 numbers" in hud, hud)
+    check("shapes wait until asked for", page.locator(".mm-hud-shapes").count() == 0 and "[1" not in hud)
+    page.locator(".mm-flow-detail").click()
+    hud = page.locator(".mm-hud").inner_text()
+    check("details show labeled trace shapes", "[1 batch × 7 seq]" in hud and "768 hidden" in hud, hud)
+    page.locator(".mm-flow-detail").click()
     check("url carries mode=flow", "mode=flow" in page.url)
     page.screenshot(path=f"{SHOTS}/flow-1-start.png")
 
     t1 = page.evaluate("document.querySelector('.mm-flow-pulse')?.style.transform")
-    page.wait_for_timeout(1100)
-    t2 = page.evaluate("document.querySelector('.mm-flow-pulse')?.style.transform")
+    t2 = t1
+    for _ in range(20):  # it waits at a stop for as long as the sentence takes to read
+        page.wait_for_timeout(300)
+        t2 = page.evaluate("document.querySelector('.mm-flow-pulse')?.style.transform")
+        if t2 != t1:
+            break
     check("pulse moves while playing", t1 is not None and t1 != t2, f"{t1} → {t2}")
 
     total = float(page.locator(".mm-flow-scrub").get_attribute("max"))
@@ -49,10 +57,10 @@ with sync_playwright() as p:
     f2 = page.evaluate("document.querySelector('.mm-flow-pulse')?.style.transform")
     check("space pauses the pulse", f1 == f2)
 
-    b1 = page.locator(".mm-flow-step").inner_text()
+    b1 = page.locator(".mm-hud").inner_text()
     page.keyboard.press("ArrowRight")
     page.wait_for_timeout(150)
-    b2 = page.locator(".mm-flow-step").inner_text()
+    b2 = page.locator(".mm-hud").inner_text()
     check("arrow steps a beat", b1 != b2, f"{b1} → {b2}")
 
     # a range input only accepts values on its 0.01 step, spelled the way the
@@ -73,22 +81,50 @@ with sync_playwright() as p:
     page.wait_for_selector(".mm-hud", timeout=60000)
     total = float(page.locator(".mm-flow-scrub").get_attribute("max"))
     check("Qwen3-8B replay ≈ 15s design target", 9 <= total <= 20, f"{total:.1f}s")
-    saw_4096 = saw_36 = False
-    for _ in range(45):
-        hud = page.locator(".mm-hud").inner_text()
-        saw_4096 = saw_4096 or "4096" in hud
-        saw_36 = saw_36 or "/ 36" in hud
-        if saw_4096 and saw_36:
+    # what is lit is in sight, on every beat, and the map stays put
+    lit = """() => { const n = document.querySelector('.react-flow__node.mm-flow-active'), w = document.querySelector('.mm-flowbar-wrap'), c = document.querySelector('.mm-canvas').getBoundingClientRect();
+      if (!n || !w) return null; const r = n.getBoundingClientRect(), b = w.getBoundingClientRect();
+      return { id: n.dataset.id, ok: r.top >= c.top - 1 && r.left >= c.left - 1 && r.right <= c.right + 1 && r.bottom <= b.top + 1, view: document.querySelector('.react-flow__viewport').style.transform, layer: document.querySelector('.mm-hud-member')?.innerText ?? '' } }"""
+    page.wait_for_timeout(900)
+    seen, hidden, views, layers = set(), set(), set(), set()
+    for _ in range(60):
+        s = page.evaluate(lit)
+        if s:
+            seen.add(s["id"]); views.add(s["view"]); layers.add(s["layer"])
+            if not s["ok"]:
+                hidden.add(s["id"])
+        if "lm_head" in seen:
             break
-        page.wait_for_timeout(350)
-    check("shape narrative shows 4096 hidden", saw_4096)
-    check("layer counter / 36", saw_36)
+        page.wait_for_timeout(250)
+    check("replay reaches attention, the stack and the head", {"model.layers.0.self_attn", "model.layers", "lm_head"} <= seen, str(seen))
+    check("the lit part is never behind the captions", not hidden, str(hidden))
+    check("the camera stays put when the whole map fits", len(views) == 1, str(len(views)))
+    check("layer counter / 36", any("/ 36" in x for x in layers), str(layers)[:120])
+    # the detail panel takes room: the opened stack still comes into sight in time
+    page.locator(".mm-flow-detail").click()
+    page.locator(".mm-flow-scrub").fill("8")
+    if page.locator(".mm-flow-play").get_attribute("aria-label") == "Play":
+        page.locator(".mm-flow-play").click()
+    stack = []
+    for _ in range(60):
+        s = page.evaluate(lit)
+        if s and s["id"] == "model.layers":
+            stack.append(s["ok"])
+        elif stack:
+            break
+        page.wait_for_timeout(100)
+    check("with details on, the counted stack is in sight", len(stack) > 6 and all(stack[-6:]), str(stack))
+    page.locator(".mm-flow-detail").click()
+    page.locator(".mm-flow-scrub").fill("0")
+    if page.locator(".mm-flow-play").get_attribute("aria-label") == "Play":
+        page.locator(".mm-flow-play").click()
     page.emulate_media(reduced_motion="reduce")
     page.wait_for_timeout(200)
     vis = page.evaluate("getComputedStyle(document.querySelector('.mm-flow-pulse')).display")
     check("reduced motion hides the pulse", vis == "none", vis)
     h1 = page.locator(".mm-hud").inner_text()
     page.wait_for_timeout(1500)
+    page.wait_for_timeout(3500)
     check("stepped narration continues without pulse", h1 != page.locator(".mm-hud").inner_text())
 
     # vision-language model: the vision tower is traced and replayed first

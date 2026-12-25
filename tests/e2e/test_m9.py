@@ -29,7 +29,6 @@ with sync_playwright() as p:
     page.wait_for_selector(".mm-hud", timeout=8000)
     check("first-visit autoplay starts the replay", page.locator(".mm-hud").count() == 1)
     check("edges drift while the replay runs", page.locator(".mm-canvas.mm-flow-on").count() == 1)
-    check("follow toggle on and available", page.locator(".mm-flow-follow.is-on").count() == 1)
     page.screenshot(path=f"{SHOTS}/m9-2-autoplay.png")
     # a manual pan hands the camera back
     page.mouse.move(600, 400)
@@ -37,7 +36,10 @@ with sync_playwright() as p:
     page.mouse.move(700, 450, steps=4)
     page.mouse.up()
     page.wait_for_timeout(200)
-    check("manual pan turns follow off", page.locator(".mm-flow-follow.is-on").count() == 0)
+    at = "document.querySelector('.react-flow__viewport').style.transform"
+    v1 = page.evaluate(at)
+    page.wait_for_timeout(4500)
+    check("after a pan by hand the camera leaves the view alone", page.evaluate(at) == v1)
     # the autoplay bows out at the end (gpt2's replay is short at 4×)
     page.locator(".mm-flowbar .mm-btn", has_text="1×").click()
     page.locator(".mm-flowbar .mm-btn", has_text="2×").click()

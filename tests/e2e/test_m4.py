@@ -53,9 +53,14 @@ with sync_playwright() as p:
     page.wait_for_timeout(200)
     check("share shows toast", page.locator(".mm-toast").count() == 1)
 
-    # micro-view: default (collapsed) replay → block choreography with real children
+    # micro-view, under "details": a closed stack shows one block's real children
     page.keyboard.press("Escape")
+    page.locator(".react-flow__node[data-id='model.layers'] .mm-container-toggle, .react-flow__node[data-id='model.layers'] button").first.click()
+    page.wait_for_timeout(900)
     page.keyboard.press("f")
+    page.wait_for_selector(".mm-hud", timeout=5000)
+    check("no inner steps until asked", page.locator(".mm-micro").count() == 0)
+    page.locator(".mm-flow-detail").click()
     page.wait_for_selector(".mm-hud", timeout=5000)
     saw_block = False
     for _ in range(30):

@@ -66,6 +66,11 @@ export class LinkGroup {
   }
 }
 
+/** below this zoom the names on the map can't be read: better to follow the pulse */
+const READABLE = 0.5
+/** how much of the canvas, from the top, the replay's captions leave free */
+const clearOf = (el: HTMLElement | null) => el?.querySelector<HTMLElement>('.mm-flowbar-wrap')?.offsetTop ?? el?.offsetHeight ?? 0
+
 export function Canvas({
   link,
   flowEnabled = true,
@@ -91,19 +96,18 @@ export function Canvas({
   const pad = 0.12
   useEffect(() => (link ? link.group.register(link.id, (v) => setViewport(v)) : undefined), [link, setViewport])
   const wrapRef = useRef<HTMLDivElement | null>(null)
-  /** the whole graph in view — below the settings strip, not under it */
+  /** the whole graph in view — below the settings strip and above the replay's
+   *  captions, not under them */
   const frame = useCallback((duration?: number) => {
-    const strip = wrapRef.current?.querySelector<HTMLElement>('.mm-vrambar')
+    const el = wrapRef.current
+    const H = el?.offsetHeight ?? 0
+    const strip = el?.querySelector<HTMLElement>('.mm-vrambar')
     const below = strip ? strip.offsetTop + strip.offsetHeight + 14 : 0
+    const above = clearOf(el)
     // a strip opened up to its planner leaves too little to frame anything in
-    const room = below > 0 && (wrapRef.current?.offsetHeight ?? 0) - below > 200
-    void fitView({ padding: room ? { x: pad, bottom: pad, top: `${below}px` } : pad, duration })
+    const room = below > 0 && H - below > 200
+    void fitView({ padding: room || above < H ? { x: above < H ? 0.06 : pad, top: room ? `${below}px` : 0.06, bottom: above < H ? `${H - above + 14}px` : pad } : pad, duration })
   }, [fitView, pad])
-  useEffect(() => {
-    const on = () => frame(200)
-    window.addEventListener('mm:refit', on)
-    return () => window.removeEventListener('mm:refit', on)
-  }, [frame])
 
   const recompute = useCostStore((s) => s.recompute)
   const lens = useCostStore((s) => s.lens)
@@ -136,30 +140,74 @@ export function Canvas({
   )
   const api = useFlowEngine(script, view.positions, pulseRef)
 
-  // ---- §19 camera follow: on each beat, keep the pulse's node in the middle
-  // of the screen. Beat-boundary panning (not per-frame) stays smooth and lets
-  // React Flow ease; a manual pan/zoom during flow hands control back.
-  const beatIdx = useFlowStore((s) => s.beatIdx)
+  // ---- §19/§33 the replay's camera: the whole map in view above the captions
+  // if it can be read at that size, and then the camera stays put. Otherwise it
+  // moves, once per stop, and only for one that is out of sight or behind the
+  // captions; a manual pan/zoom hands it over, until play is pressed again.
   const follow = useFlowStore((s) => s.follow)
+  const detail = useFlowStore((s) => s.detail)
+  const beat = useFlowStore((s) => (s.active ? script.beats[s.beatIdx] : undefined))
+  const stop = beat && !beat.passing ? beat.node : null
+  const starting = beat != null && beat === script.beats[0]
   const { getViewport, setCenter } = useReactFlow()
-  useEffect(() => {
-    if (!flowActive || !follow) return
-    const b = script.beats[beatIdx]
-    const r = b && view.positions[b.node]
+  const laidOut = view.nodes.length > 0
+  const boxes = useRef(view.positions)
+  useEffect(() => { boxes.current = view.positions }, [view.positions])
+  /** frame the whole map, unless its names would be too small to read */
+  const frameReadably = useCallback((duration: number) => {
     const el = wrapRef.current
-    if (!r || !el) return
-    const vp = getViewport()
-    const W = el.clientWidth
-    const H = el.clientHeight
-    const sx = (r.x + r.w / 2) * vp.zoom + vp.x
-    const sy = (r.y + r.h / 2) * vp.zoom + vp.y
-    // recenter only when the node leaves the central window — no micro-jitter
-    const mx = W * 0.24
-    const my = H * 0.24
-    if (sx < mx || sx > W - mx || sy < my || sy > H - my) {
-      void setCenter(r.x + r.w / 2, r.y + r.h / 2, { zoom: vp.zoom, duration: 380 })
+    const all = Object.values(boxes.current)
+    if (!el || !all.length) return false
+    const w = Math.max(...all.map((r) => r.x + r.w)) - Math.min(...all.map((r) => r.x))
+    const h = Math.max(...all.map((r) => r.y + r.h)) - Math.min(...all.map((r) => r.y))
+    if (Math.min(el.clientWidth / w, clearOf(el) / h) * 0.88 < READABLE) return false
+    frame(duration)
+    return true
+  }, [frame])
+  const [resized, setResized] = useState(0)
+  useEffect(() => {
+    const on = () => {
+      const flow = useFlowStore.getState()
+      if (!flow.active || !flowEnabled) return frame(200)
+      if (flow.follow && !frameReadably(200)) setResized((n) => n + 1) // take aim again
     }
-  }, [flowActive, follow, beatIdx, script, view.positions, getViewport, setCenter])
+    window.addEventListener('mm:refit', on)
+    return () => window.removeEventListener('mm:refit', on)
+  }, [frame, frameReadably, flowEnabled])
+  useEffect(() => {
+    if (!flowActive || !flowEnabled || !laidOut) return
+    const t = setTimeout(() => { if (useFlowStore.getState().follow) frameReadably(350) }, 40)
+    return () => clearTimeout(t)
+  }, [flowActive, flowEnabled, laidOut, detail, frameReadably])
+  useEffect(() => {
+    if (!flowActive || !flowEnabled || !follow || stop == null) return
+    // after the captions of this stop are laid out, and any refit has eased in
+    const t = setTimeout(() => {
+      const el = wrapRef.current
+      const r = view.positions[stop]
+      if (!el || !r) return
+      const vp = getViewport()
+      const W = el.clientWidth
+      const H = clearOf(el)
+      const left = r.x * vp.zoom + vp.x
+      const top = r.y * vp.zoom + vp.y
+      const right = left + r.w * vp.zoom
+      const bottom = top + r.h * vp.zoom
+      const readable = vp.zoom > READABLE - 0.01
+      if (readable && left >= 0 && right <= W && top >= 0 && bottom <= H) return
+      const zoom = Math.max(vp.zoom, READABLE)
+      const fits = r.w * zoom < W && r.h * zoom < H
+      if (!fits) {
+        // a whole opened stack: step back if that can be read, else stay while it
+        // fills the view, else go to its top, where its name and count are
+        if (frameReadably(380)) return
+        if (readable && right > 0 && left < W && Math.min(bottom, H) - Math.max(top, 0) > H / 2) return
+      }
+      // setCenter aims at the middle of the canvas; the free part's is higher
+      void setCenter(r.x + r.w / 2, r.y + (fits ? r.h / 2 : H / 2 / zoom) + (el.clientHeight - H) / 2 / zoom, { zoom, duration: 380 })
+    }, starting ? 450 : 30)
+    return () => clearTimeout(t)
+  }, [flowActive, flowEnabled, follow, detail, stop, starting, resized, view.positions, getViewport, setCenter, frameReadably])
 
   // ---- §19 first-visit autoplay: the animation should not hide behind a
   // button. Once per browser, a loaded model starts its replay by itself
