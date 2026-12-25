@@ -343,6 +343,35 @@ def companions_of(files: list[str]) -> list[str]:
     return sorted(f for f in files if f.lower().endswith(".gguf") and _COMPANION.search(f.rsplit("/", 1)[-1]))
 
 
+# Other files that travel with a quantized model and are not it: draft models
+# for speculative decoding ("mtp-*", "dflash-*", "drafts/*"), LoRA adapters,
+# importance matrices. They stay on offer — a draft is worth a look — but under
+# a label that says what they are, after the model's own quants, and are never
+# the default pick. "model-Q4_K_M-mtp.gguf" is the whole model with its MTP
+# head left in: only the prefix marks a draft.
+_SIDECAR = re.compile(r"(?i)^(mtp|imatrix)(?=[-._ ]|$)|(?:^|[-._ ])(dflash\d*|draft|imatrix|lora)(?=[-._ ]|$)")
+_SIDECAR_DIR = re.compile(r"(?i)(?:^|/)(dflash\d*|draft|imatrix|lora)s?/")
+
+
+def sidecar_kind(filename: str) -> str | None:
+    """"mtp", "dflash", "lora"… for a file that accompanies a model; None for
+    a file that is one."""
+    m = _SIDECAR.search(_stem(filename)) or _SIDECAR_DIR.search(filename)
+    return next(g for g in m.groups() if g).lower() if m else None
+
+
+def _with_sidecars(models: list[str], sidecars: list[str]) -> dict[str, list[str]]:
+    """The model's variants, then each kind of sidecar's, labels kept apart."""
+    out = variants_of(models)
+    kinds: dict[str, list[str]] = {}
+    for f in sidecars:
+        kinds.setdefault(sidecar_kind(f) or "", []).append(f)
+    for kind, files in kinds.items():
+        for label, shards in variants_of(files).items():
+            out[label if kind in label.lower() else f"{kind}-{label}"] = shards
+    return out
+
+
 def variants_of(files: list[str]) -> dict[str, list[str]]:
     """Group a repo's *.gguf files into variants keyed by quant label
     ("Q4_K_M"); shards of one variant group together. Files whose name has
@@ -351,6 +380,12 @@ def variants_of(files: list[str]) -> dict[str, list[str]]:
     ggufs = sorted(f for f in files if f.lower().endswith(".gguf"))
     if not ggufs:
         return {}
+
+    sidecars = [f for f in ggufs if sidecar_kind(f)]
+    models = [f for f in ggufs if f not in sidecars]
+    if sidecars and len(companions_of(models)) < len(models):
+        return _with_sidecars(models, sidecars)
+
     companions = set(companions_of(ggufs))
     if len(companions) < len(ggufs):
         ggufs = [f for f in ggufs if f not in companions]

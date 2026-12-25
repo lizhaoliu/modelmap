@@ -568,3 +568,32 @@ def test_the_output_table_counts_whichever_shard_holds_it():
     h2 = gguf.read_header(lambda off, n: second[off : off + n])
     assert gguf.config_from_header(h1)[0].tie_word_embeddings is True  # alone, that is all it can say
     assert gguf.config_from_header(h1, [h2])[0].tie_word_embeddings is False
+
+
+def test_drafts_adapters_and_matrices_are_offered_but_never_the_default():
+    """unsloth/Qwen4-35B-A3B-GGUF opened as a 0.4B model: its only plain
+    "Q4_K_M" was a speculative-decoding draft."""
+    v = gguf.variants_of([
+        "MTP/dflash-M-Q4_K_M.gguf", "MTP/dflash-M-Q8_0.gguf", "MTP/mtp-M-Q8_0.gguf", "M-LoRA.gguf", "imatrix_unsloth.gguf",
+        "Q8_0/M-Q8_0-00001-of-00002.gguf", "Q8_0/M-Q8_0-00002-of-00002.gguf", "UD-Q4_K_XL/M-UD-Q4_K_XL.gguf", "mmproj-BF16.gguf",
+    ])
+    assert list(v)[:2] == ["Q8_0", "UD-Q4_K_XL"]  # the model first, under plain labels
+    assert set(list(v)[2:]) == {"dflash-Q4_K_M", "dflash-Q8_0", "mtp-Q8_0", "M-LoRA", "imatrix_unsloth"}
+    assert gguf.choose_variant(v, None) == "UD-Q4_K_XL"
+    assert gguf.choose_variant(v, "Q8_0") == "Q8_0"
+    # links made under the old labels still open the file they named
+    assert gguf.choose_variant(v, "mtp-M-Q8_0") == "mtp-Q8_0"
+    assert gguf.choose_variant(v, "M-Q8_0") == "Q8_0"
+
+
+def test_a_model_that_keeps_its_mtp_head_is_the_model():
+    for f in ("M-Q4_K_M-mtp.gguf", "M-MTP-Q4_K_M.gguf", "M-noMTP-Q4_K_M.gguf", "MTP/M-Q4_K_M.gguf", "Explorative-7B-Q4_K_M.gguf"):
+        assert gguf.sidecar_kind(f) is None, f
+    kinds = {"mtp-M.gguf": "mtp", "M-DFlash2-Q8_0.gguf": "dflash2", "drafts/M-F16.gguf": "draft",
+             "M-draft-Q4_0.gguf": "draft", "lora/M-r2.gguf": "lora", "M-imatrix.gguf": "imatrix"}
+    assert {f: gguf.sidecar_kind(f) for f in kinds} == kinds
+    # a repo of nothing but drafts maps them like any other model
+    v = gguf.variants_of(["M-DFlash2-Q4_K_M.gguf", "M-DFlash2-Q8_0.gguf"])
+    assert v == {"Q4_K_M": ["M-DFlash2-Q4_K_M.gguf"], "Q8_0": ["M-DFlash2-Q8_0.gguf"]}
+    # and beside a projector alone, the draft is still the only model there is
+    assert gguf.choose_variant(gguf.variants_of(["dflash-M-Q8_0.gguf", "mmproj-F16.gguf"]), None) == "Q8_0"
