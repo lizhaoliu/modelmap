@@ -29,10 +29,11 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 
 from modelmap import __version__, cache
 from modelmap.analytics import (
@@ -41,7 +42,7 @@ from modelmap.analytics import (
 )
 from modelmap.gallery import CLASSICS, trending, trending_ids
 from modelmap.hubio import HubRateLimited, explicit_tokens_only, hub_rate_limit, is_auth_error, is_rate_limited
-from modelmap.ids import is_local, parse_model_id
+from modelmap.ids import is_local, normalize_model_id, parse_model_id, valid_hub_id
 from modelmap.ratelimit import RateLimiter
 from modelmap.schema import SCHEMA_VERSION
 from modelmap.settings import settings
@@ -883,7 +884,7 @@ def og_model(model_id: str):
     raw = cache.get_bytes(model_id, "main") if not is_local(model_id) else None
     if raw is None:
         return _png(_og_cached(f"default-v{__version__}", render_default_card), cacheable=False)
-    key = "m-" + hashlib.sha1(raw).hexdigest()[:20]
+    key = f"m-v{__version__}-" + hashlib.sha1(raw).hexdigest()[:20]
     return _png(_og_cached(key, lambda: render_model_card(cache.get(model_id, "main"))))
 
 
@@ -897,7 +898,7 @@ def og_family(key: str):
         return _png(_og_cached(f"default-v{__version__}", render_default_card), cacheable=False)
     entries = {e["model_id"]: e for e in catalog()}
     sig = hashlib.sha1(repr([(m, (entries.get(m) or {}).get("params_total")) for m in fam["members"]]).encode()).hexdigest()[:16]
-    return _png(_og_cached(f"arch-{key}-{sig}", lambda: render_family_card(fam, entries)))
+    return _png(_og_cached(f"arch-{key}-v{__version__}-{sig}", lambda: render_family_card(fam, entries)))
 
 
 @app.get("/og/compare.png", include_in_schema=False)
@@ -909,7 +910,7 @@ def og_compare(a: str = Query(), b: str = Query()):
     rb = cache.get_bytes(b, "main") if not is_local(b) else None
     if ra is None or rb is None:
         return _png(_og_cached(f"default-v{__version__}", render_default_card), cacheable=False)
-    key = "cmp-" + hashlib.sha1(ra + rb).hexdigest()[:20]
+    key = f"cmp-v{__version__}-" + hashlib.sha1(ra + rb).hexdigest()[:20]
     return _png(_og_cached(key, lambda: render_compare_card(cache.get(a, "main"), cache.get(b, "main"))))
 
 
@@ -921,6 +922,45 @@ def badge(model_id: str):
     model_id = model_id.strip("/")
     svg = badge_svg("modelmap", badge_value(model_id) if not is_local(model_id) else "view architecture")
     return Response(svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=3600"})
+
+
+_GZIP_TYPES = {".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".json": "application/json"}
+_gzipped: dict[Path, tuple[float, bytes]] = {}
+
+
+def _static_file(p: Path, request: Request, headers: dict[str, str]) -> Response:
+    """A file of the SPA build. Text goes out gzipped — nothing in front of the
+    app does it (Cloud Run doesn't), and the layout worker alone is 1.4 MB.
+    Compressed once per build and kept: the whole set is ~0.6 MB."""
+    media = _GZIP_TYPES.get(p.suffix)
+    if media is None:
+        return FileResponse(p, headers=headers)
+    headers = {**headers, "Vary": "Accept-Encoding"}
+    if "gzip" not in request.headers.get("accept-encoding", ""):
+        return FileResponse(p, headers=headers)
+    mtime = p.stat().st_mtime
+    hit = _gzipped.get(p)
+    if hit is None or hit[0] != mtime:
+        import gzip
+
+        hit = _gzipped[p] = (mtime, gzip.compress(p.read_bytes(), 9))
+    return Response(hit[1], media_type=media, headers={**headers, "Content-Encoding": "gzip"})
+
+
+# first path segments that are ours, or that on huggingface.co are not an owner
+_NOT_OWNERS = frozenset(
+    "m models arch compare api og badge assets fonts docs redoc "
+    "datasets spaces papers collections blog learn posts tasks organizations settings".split()
+)
+
+
+def _hub_path(path: str) -> str | None:
+    """The model a Hub-shaped path names: swap the host in a model page's URL
+    ("/Qwen/Qwen3-8B/tree/main") and you are on its map."""
+    owner, _, name = path.strip("/").partition("/")
+    if not name or owner.lower() in _NOT_OWNERS or not valid_hub_id(path):
+        return None
+    return normalize_model_id(path)
 
 
 _web = Path(__file__).parent / "web"
@@ -959,5 +999,17 @@ if (_web / "index.html").exists():  # SPA build output (web/ → npm run build)
                 if path.startswith(("assets/", "fonts/"))
                 else {"Cache-Control": "no-cache"}
             )
-            return FileResponse(candidate, headers=headers)
+            return _static_file(candidate, request, headers)
+        if model_id := _hub_path(path):
+            query = f"?{request.url.query}" if request.url.query else ""
+            return RedirectResponse(f"/m/{quote(model_id, safe='/:')}{query}")
         return _index(request)
+
+else:  # installed from git: the build is not in the repository
+
+    @app.get("/", include_in_schema=False)
+    def no_spa():
+        return PlainTextResponse(
+            "modelmap's API is running (see /docs), but this install carries no web UI: it was not built.\n"
+            "From a checkout: cd web && npm install && npm run build — or use the Docker image.\n"
+        )
