@@ -218,7 +218,8 @@ export function estimateThroughput(
   const notes = [
     `roofline estimate: prefill at ${Math.round(PREFILL_MFU * 100)}% MFU, decode at ${Math.round(DECODE_BW_EFF * 100)}% of ${spec.bw.toFixed(0)} GB/s; interconnect and scheduler overhead not modeled`,
   ]
-  if (activeFrac < 0.95) notes.push(`MoE: decode streams the ≈${Math.round(activeFrac * 100)}% of weights that are active per token`)
+  const moe = rep.notes.some((n) => n.startsWith('MoE:')) ? 'MoE: ' : ''
+  if (activeFrac < 0.95) notes.push(`${moe}decode streams the ≈${Math.round(activeFrac * 100)}% of weights that are active per token`)
   return {
     gpu,
     prefillTokPerSec: flops / (2 * macsTok),

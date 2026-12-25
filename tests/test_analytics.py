@@ -296,3 +296,27 @@ def test_serving_precision_and_vlm_text_config():
     assert rep.root.kv_per_token == 36 * 2 * 2 * 128 * 2 and rep.kv_layers == 36
     s = summarize(vl, Assumptions(T=4096))
     assert s["cost"]["kv_bytes_per_token"] == rep.root.kv_per_token
+
+
+def test_a_lookup_table_is_stored_whole_and_read_by_the_row():
+    """Qwen4-35B-A3B: "35B with 3B activated, plus 20B n-gram embedding". The
+    table counted as active (24.8B a token), and decode streamed all of it."""
+    from modelmap.analytics import estimate_throughput
+
+    doc, idx, rep = run("qwen4-35b-a3b")
+    table = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding"
+    assert rep.by_node[table].active_params == 16 * 128  # the rows one token looks up, as traced
+    assert 3e9 < rep.root.active_params < 4.5e9
+    assert rep.root.param_bytes == pytest.approx(doc["params_total"] * 2, rel=0.001)  # still all stored
+    assert "20.48B of the parameters are a lookup table: a token reads 2,048 of them" in rep.notes
+    t = estimate_throughput(doc, "A100 80GB", T=4096)
+    assert 125 < t.decode_tok_per_sec_b1 < 160  # was 24.7
+    # without a trace a token reads one row
+    bare = {**doc, "trace": []}
+    assert compute_costs(bare).by_node[table].active_params == 128
+
+
+@pytest.mark.parametrize("name", ["qwen3-8b", "gpt2", "mixtral-8x7b", "deepseek-v3.1", "qwen2.5-vl-3b"])
+def test_ordinary_embeddings_are_not_lookup_tables(name):
+    _, _, rep = run(name)
+    assert not any("lookup table" in n for n in rep.notes)

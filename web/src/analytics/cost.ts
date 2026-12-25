@@ -8,6 +8,7 @@
  * the like are counted as "other" (elementwise) or not at all, and every
  * value carries the formula it came from.
  */
+import { fmtParams } from '../fmt'
 import type { GNode, GraphDoc, GraphIndex } from '../types'
 
 export interface Assumptions {
@@ -37,7 +38,7 @@ export interface Cost {
   other: number
   /** parameter bytes at the *stored* dtype */
   paramBytes: number
-  /** parameters that actually run for one token (MoE: k/E of experts) */
+  /** parameters that actually run for one token (MoE: k/E of experts; lookup tables: the rows read) */
   activeParams: number
   /** output activation bytes at (B, T) — summed over the subtree */
   actBytes: number
@@ -183,6 +184,13 @@ export function computeCosts(doc: GraphDoc, index: GraphIndex, a: Assumptions): 
     }
   }
 
+  // A table far bigger than the vocabulary's own embedding is a memory the
+  // model reads from (Qwen4's n-gram table, Gemma 3n's per-layer embeddings),
+  // not weights it runs: a token touches the rows it looks up and no others.
+  const vocabTable = (num(c, 'vocab_size') ?? 0) * hidden
+  let lookupStored = 0
+  let lookupRead = 0
+
   const own = new Map<string, Cost>()
   let kvLayers = 0
   let kvSkipped = 0
@@ -199,6 +207,12 @@ export function computeCosts(doc: GraphDoc, index: GraphIndex, a: Assumptions): 
     const frac = expertFrac(n.id, weights)
     cost.paramBytes = ownParams * weightBytesOf(a, n.dtype)
     cost.activeParams = ownParams * frac
+    if (n.kind === 'embedding' && vocabTable && ownParams > 2 * vocabTable) {
+      const read = io?.outputs?.length ? prod(io.outputs[0]) / (T0 * B0) : Math.max(...weights.map((w) => w[w.length - 1]))
+      cost.activeParams = Math.min(ownParams, read)
+      lookupStored += ownParams * multOf(n.id)
+      lookupRead += cost.activeParams * multOf(n.id)
+    }
 
     // output activations
     if (io?.outputs?.length) {
@@ -295,6 +309,7 @@ export function computeCosts(doc: GraphDoc, index: GraphIndex, a: Assumptions): 
   if (kvSkipped) notes.push(`${kvSkipped} linear-attention layers hold no KV cache`)
   if (tiedHeads.size) notes.push('lm_head is tied to the embedding matrix (stored once)')
   if (E && K) notes.push(`MoE: ${K} of ${E} experts run per token`)
+  if (lookupStored) notes.push(`${fmtParams(lookupStored)} of the parameters are a lookup table: a token reads ${fmtInt(lookupRead)} of them`)
   return { byNode, root, assumptions: a, kvLayers, kvSkipped, notes }
 }
 
