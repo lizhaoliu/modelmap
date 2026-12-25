@@ -578,11 +578,18 @@ class Plan:
     kv_bytes: float
     act_bytes: float
     per_gpu_capacity_bytes: float
-    max_context_tokens: int  # at B, largest T where every stage still fits (KV-limited)
+    max_context_tokens: int  # at B, largest T where every stage still fits, within the model's own limit
+    memory_context_tokens: int  # the same without that limit: what the memory alone would hold
     notes: list[str]
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def model_context(c: dict) -> int | None:
+    """The longest sequence the config declares the model for."""
+    n = _num(c, "max_position_embeddings", "n_positions")
+    return int(n) if n and n > 0 else None
 
 
 def plan_serving(doc: dict, req: PlanRequest | None = None) -> Plan:
@@ -719,7 +726,8 @@ def plan_serving(doc: dict, req: PlanRequest | None = None) -> Plan:
         kv_bytes=rep.root.kv_per_token * tokens,
         act_bytes=largest_act,
         per_gpu_capacity_bytes=cap,
-        max_context_tokens=max_ctx_i,
+        max_context_tokens=min(max_ctx_i, model_context(c) or max_ctx_i),
+        memory_context_tokens=max_ctx_i,
         notes=notes,
     )
 

@@ -320,7 +320,8 @@ def _plan(args) -> None:
     r = p.request
     print(f"{doc['model_id']}  ·  {r.gpus}× {r.gpu_memory_gb:g} GB  ·  tp={r.tp} pp={r.pp}  ·  T={r.T:,} B={r.B} {r.dtype}  ·  headroom {r.headroom:.0%}")
     print(f"  {'FITS' if p.fits else 'DOES NOT FIT'}  ·  weights {fmt_bytes(p.weight_bytes)}  ·  KV {fmt_bytes(p.kv_bytes)} at T  ·  per-GPU capacity {fmt_bytes(p.per_gpu_capacity_bytes)}")
-    print(f"  max context at B={r.B}: {p.max_context_tokens:,} tokens (KV-limited)")
+    why = "the model's own limit" if p.max_context_tokens < p.memory_context_tokens else "KV-limited"
+    print(f"  max context at B={r.B}: {p.max_context_tokens:,} tokens ({why})")
     for st in p.stages:
         layers = f"layers {st.layers[0]}–{st.layers[1]}" if st.layers else "no layer stack"
         print(
