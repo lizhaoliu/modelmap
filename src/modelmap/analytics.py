@@ -331,6 +331,12 @@ def compute_costs(doc: dict, index: Index | None = None, a: Assumptions | None =
             if n["kind"] == "head" and any(tuple(w) in emb_shapes for w in (n.get("weight_shapes") or {}).values()):
                 tied_heads.add(n["id"])
 
+    # A table far bigger than the vocabulary's own embedding is a memory the
+    # model reads from (Qwen4's n-gram table, Gemma 3n's per-layer embeddings),
+    # not weights it runs: a token touches the rows it looks up and no others.
+    vocab_table = (_num(c, "vocab_size") or 0) * hidden
+    lookup_stored = lookup_read = 0.0
+
     own: dict[str, Cost] = {}
     kv_layers = 0
     kv_skipped = 0
@@ -344,6 +350,11 @@ def compute_costs(doc: dict, index: Index | None = None, a: Assumptions | None =
         cost.param_bytes = own_params * a.weight_bytes_of(n.get("dtype"))
         cost.active_params = own_params * frac
         outs = (io or {}).get("outputs") or []
+        if n["kind"] == "embedding" and vocab_table and own_params > 2 * vocab_table:
+            read = _prod(outs[0]) / (T0 * B0) if outs else max(w[-1] for w in weights)
+            cost.active_params = min(own_params, read)
+            lookup_stored += own_params * mult_of(nid)
+            lookup_read += cost.active_params * mult_of(nid)
         if outs:
             b = _prod(scale(outs[0], nid)) * a.bytes
             cost.act_bytes = b
@@ -418,6 +429,11 @@ def compute_costs(doc: dict, index: Index | None = None, a: Assumptions | None =
         notes.append("lm_head is tied to the embedding matrix (stored once)")
     if E and K:
         notes.append(f"MoE: {K:g} of {E:g} experts run per token")
+    if lookup_stored:
+        notes.append(
+            f"{fmt_params(lookup_stored)} of the parameters are a lookup table: "
+            f"a token reads {lookup_read:,.0f} of them"
+        )
     for n in doc["nodes"]:
         mult_of(n["id"])
     return CostReport(by_node, root, a, kv_layers, kv_skipped, notes, mult)
@@ -998,7 +1014,8 @@ def estimate_throughput(
         f"{spec['bw']:.0f} GB/s; interconnect and scheduler overhead not modeled",
     ]
     if active_frac < 0.95:
-        notes.append(f"MoE: decode streams the ≈{active_frac * 100:.0f}% of weights that are active per token")
+        moe = "MoE: " if any(n.startswith("MoE:") for n in rep.notes) else ""
+        notes.append(f"{moe}decode streams the ≈{active_frac * 100:.0f}% of weights that are active per token")
     return Throughput(
         gpu=gpu, prefill_tok_per_sec=prefill, decode_tok_per_sec_b1=decode_b1,
         decode_tok_per_sec_at_b=decode_at_b, batch=B, bytes_read_per_token=per_seq_bytes, notes=notes,

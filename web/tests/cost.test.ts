@@ -3,6 +3,7 @@ import { gunzipSync } from 'node:zlib'
 import { readFileSync } from 'node:fs'
 import { buildIndex, type GraphDoc } from '../src/types'
 import { computeCosts, DEFAULT_ASSUMPTIONS, lensValue, textConfig } from '../src/analytics/cost'
+import { estimateThroughput } from '../src/analytics/train'
 
 const load = (name: string): GraphDoc =>
   JSON.parse(gunzipSync(readFileSync(new URL(`./fixtures/${name}.graph.json.gz`, import.meta.url))).toString())
@@ -139,5 +140,24 @@ describe('serving precision + vram lens (§26)', () => {
     expect(rep.root.kvPerToken).toBe(36 * 2 * 2 * 128 * 2)
     expect(rep.kvLayers).toBe(36)
     expect(textConfig(doc).num_key_value_heads).toBe(2)
+  })
+})
+
+describe('lookup tables', () => {
+  it('Qwen4-35B-A3B: the 20B n-gram table is stored whole and read by the row', () => {
+    const { doc, index, rep } = run('qwen4-35b-a3b')
+    const table = 'model.language_model.layers.1.ple.ple_embedding.ngram_embedding'
+    expect(rep.byNode.get(table)!.activeParams).toBe(16 * 128)
+    expect(rep.root.activeParams).toBeGreaterThan(3e9)
+    expect(rep.root.activeParams).toBeLessThan(4.5e9)
+    expect(rep.root.paramBytes / (doc.params_total * 2)).toBeCloseTo(1, 3)
+    expect(rep.notes).toContain('20.48B of the parameters are a lookup table: a token reads 2,048 of them')
+    const t = estimateThroughput(doc, index, 'A100 80GB', { T: 4096 })!
+    expect(t.decodeTokPerSecB1).toBeGreaterThan(125)
+    expect(t.decodeTokPerSecB1).toBeLessThan(160)
+  })
+  it('ordinary token embeddings count as they did', () => {
+    for (const name of ['qwen3-8b', 'gpt2', 'mixtral-8x7b', 'deepseek-v3.1', 'qwen2.5-vl-3b'])
+      expect(run(name).rep.notes.join()).not.toMatch(/lookup table/)
   })
 })
