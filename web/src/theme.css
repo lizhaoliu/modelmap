@@ -467,6 +467,12 @@ kbd {
   width: min(760px, calc(100% - 40px));
 }
 .mm-flowbar-wrap:has(.mm-micro) { width: min(1120px, calc(100% - 40px)); }
+.mm-partslist {
+  position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 5; margin: 0;
+  width: max-content; max-width: min(560px, calc(100% - 120px)); padding: 7px 14px; text-align: center; text-wrap: balance;
+  background: var(--card); border: 1px solid var(--line-soft); border-radius: 10px; box-shadow: var(--shadow);
+  font-size: 0.82rem; line-height: 1.4; color: var(--muted); pointer-events: none;
+}
 .mm-hud {
   display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; justify-content: center;
   background: var(--card); border: 1px solid var(--line-soft); border-radius: 10px;

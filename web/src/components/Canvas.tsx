@@ -68,8 +68,8 @@ export class LinkGroup {
 
 /** below this zoom the names on the map can't be read: better to follow the pulse */
 const READABLE = 0.5
-/** how much of the canvas, from the top, the replay's captions leave free */
-const clearOf = (el: HTMLElement | null) => el?.querySelector<HTMLElement>('.mm-flowbar-wrap')?.offsetTop ?? el?.offsetHeight ?? 0
+/** how much of the canvas, from the top, the replay's captions (or a parts list's note) leave free */
+const clearOf = (el: HTMLElement | null) => el?.querySelector<HTMLElement>('.mm-flowbar-wrap, .mm-partslist')?.offsetTop ?? el?.offsetHeight ?? 0
 
 export function Canvas({
   link,
@@ -391,6 +391,9 @@ export function Canvas({
       {primary && !mobile && <NodeFinder />}
       {(lens === 'vram' || (lens !== 'none' && primary && !embed)) && !(flowActive && flowEnabled) && <MapSettings embed={embed || !primary} />}
       {flowEnabled && <FlowBar script={script} api={api} />}
+      {doc?.fidelity === 'weights' && (
+        <p className="mm-partslist">A parts list: the files say what this model is made of, not the order it runs in.</p>
+      )}
     </div>
   )
 }

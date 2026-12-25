@@ -569,7 +569,7 @@ footer {
   <ol>
     <li><strong>Full:</strong> meta instantiate + traced forward → structure, order, and shapes.</li>
     <li><strong>Structural:</strong> instantiation works but the forward faults on some meta-incompatible op → module tree with registration order, trace marked <em>approximate</em>; Flow mode still runs, labeled as such.</li>
-    <li><strong>Weights view:</strong> instantiation fails (unsupported arch, no <code>transformers</code> class) → tree reconstructed from safetensors tensor names alone. Explore-only.</li>
+    <li><strong>Weights view:</strong> instantiation fails (unsupported arch, no <code>transformers</code> class) → tree reconstructed from safetensors tensor names alone. Explore-only, and a parts list: a tensor table has no order in it, so only the numbered layers of a stack are joined by arrows, and the map says so.</li>
   </ol>
   <div class="callout"><p><strong>Security note:</strong> repos with custom code (<code>trust_remote_code</code>) execute arbitrary Python at instantiation. Default: refuse and drop to the weights view, with a per-repo opt-in flag that only makes sense in local/self-hosted mode. The hosted extractor runs in an isolated worker with no secrets either way.</p></div>
 </section>

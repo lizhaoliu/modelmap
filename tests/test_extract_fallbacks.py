@@ -237,3 +237,20 @@ def test_modelopt_nvfp4_is_priced_at_its_real_width():
     assert _quant_label(cfg) == "nvfp4"
     assert DTYPE_BYTES["nvfp4"] == 4.5 / 8  # 4 bits + one 8-bit scale per 16 values
     assert _quant_label(SimpleNamespace(quantization_config={"quant_method": "modelopt", "quant_algo": "FP8"})) == "f8_e4m3"
+
+
+# ------------------------------------------------------- what a tensor table can't say
+
+
+def test_a_weights_view_draws_no_order_it_does_not_know():
+    """chatrlabs/Qwen-Image-2.1-…-Quantized: siblings were chained by name, so
+    the map said to_k → to_out → to_q → to_v. Nothing in the file says that."""
+    block = [f"attn.{n}.weight" for n in ("norm_k", "norm_q", "to_k", "to_out.0", "to_q", "to_v")] + ["img_mlp.out.weight", "img_mlp.proj.weight"]
+    named = ["img_in.weight", "proj_out.weight", "txt_in.in_layer.weight", "txt_in.out_layer.weight", "txt_in.text_norm.weight"]
+    tensors = [(n, [4, 4], "bf16") for n in named]
+    tensors += [(f"blocks.{i}.{n}", [4, 4] if i < 3 else [4, 8], "bf16") for i in range(7) for n in block]
+    tensors += [(f"moe.experts.{i}.w.weight", [4, 4] if i < 4 else [4, 8], "bf16") for i in range(8)]
+    g = weights_view.weights_graph("o/dit", tensors=tensors)
+    assert {r.parent for r in g.repeats} == {"blocks", "moe.experts"}
+    # numbered layers run in the order of their numbers; experts stand side by side
+    assert [(e.src, e.dst) for e in g.edges] == [("blocks.0", "blocks.3")]

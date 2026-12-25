@@ -179,9 +179,13 @@ def weights_graph(
         ))
 
     nodes, repeats = collapse.collapse_repeats(nodes)
+    # A tensor table says what there is, never what runs after what: siblings
+    # come sorted by name, and an arrow from to_k to to_out would be made up.
+    # Only the layers of a stack carry their order in their numbers (experts
+    # are numbered too, but they stand side by side).
     kids: dict[str, list[Node]] = defaultdict(list)
     for n in nodes:
-        if n.parent is not None:
+        if n.parent in {r.parent for r in repeats} and "expert" not in n.parent.rsplit(".", 1)[-1]:
             kids[n.parent].append(n)
     edges = []
     for ks in kids.values():

@@ -49,6 +49,12 @@ with sync_playwright() as p:
     check("audio tokenizer joined the map from its subfolder",
           page.locator(".react-flow__node[data-id='audio_tokenizer']").count() == 1)
     page.screenshot(path=f"{SHOTS}/m19-2-breeze.png")
+    # a tensor table has no order in it: the map says so instead of drawing arrows
+    check("a weights view calls itself a parts list", "not the order it runs in" in page.locator(".mm-partslist").inner_text())
+    ends = page.evaluate("[...document.querySelectorAll('.react-flow__edge')].map((e) => e.dataset.id)")
+    check("arrows join numbered layers only", all(x.rsplit(".", 1)[-1].isdigit() for e in ends for x in e.split("→")), str(ends)[:200])
+    b1 = page.locator(".mm-partslist").bounding_box(); b2 = page.locator(".mm-controls").bounding_box()
+    check("the note leaves the zoom buttons alone", b1["x"] >= b2["x"] + b2["width"] or b1["y"] >= b2["y"] + b2["height"])
 
     b.close()
 

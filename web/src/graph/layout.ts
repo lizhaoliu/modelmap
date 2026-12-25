@@ -1,6 +1,7 @@
 import ELK from 'elkjs/lib/elk-api.js'
 import type { Edge, Node } from '@xyflow/react'
 import { MarkerType } from '@xyflow/react'
+import { leafName } from '../fmt'
 import type { GNode, GraphDoc, GraphIndex, Repeat } from '../types'
 
 export interface MMData extends Record<string, unknown> {
@@ -113,6 +114,9 @@ export function isPortrait(width: number, height: number, current = false): bool
   return current ? ratio < 1.05 : ratio < 0.9
 }
 
+/** toggle, name, badge and parameter count of an open container, side by side */
+const titleWidth = (name: string, badge: boolean) => Math.round(100 + Math.min(name.length, 22) * 8.2 + (badge ? 74 : 0))
+
 /** One ELK instance, running in a Web Worker so layout of large expansions
  *  never blocks the main thread (design doc §07). The worker chunk is
  *  code-split out of the main bundle. */
@@ -185,6 +189,9 @@ export async function layoutGraph(
         ...BASE_OPTS,
         'elk.direction': dirFor(n.depth + 1, portrait),
         'elk.padding': '[top=46.0,left=16.0,bottom=16.0,right=16.0]',
+        // the title bar has to fit too: a long name over one narrow child
+        'elk.nodeSize.constraints': 'MINIMUM_SIZE',
+        'elk.nodeSize.minimum': `(${titleWidth(leafName(n.id), index.repeatsByParent.has(n.id) || index.repeatByRep.has(n.id))}, 0)`,
         ...wrapOpts(kids.length, portrait),
       },
       children: kids.map(build),
