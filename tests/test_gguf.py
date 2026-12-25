@@ -370,6 +370,106 @@ def test_a_claimed_base_architecture_must_match_the_file():
     assert "parameters" in gguf.verify_against(_hdr(block=1500), **ok)[0]
 
 
+def test_a_missing_output_layer_is_named_however_small_it_is():
+    """On a 235B model the output layer is 0.3% of the parameters, inside the
+    1% the total may be off by: the map said "full" and had no lm_head."""
+    h = _hdr(block=100_000)
+    h[0].tensors.append(gguf.GGUFTensor(name="output.weight", shape=[500], dtype="q8_0", numel=500))
+    ok = dict(layers=2, hidden=64, heads=4, params=200_500)
+    assert gguf.verify_against(h, **ok)[0] is None
+    assert "no output layer" in gguf.verify_against(h, **ok, output_layer=False)[0]
+    assert gguf.verify_against(_hdr(), layers=2, hidden=64, heads=4, params=2500, output_layer=False)[0] is None  # nor has the file
+
+
+def test_shapes_padded_to_four_dimensions_are_read_as_what_they_are():
+    def parse(pad):
+        t = [_tensor("token_embd.weight", [64, 100] + pad, 12), _tensor("output_norm.weight", [64] + pad * 2 if len(pad) == 1 else [64] + pad + pad[:1], 0)]
+        kv = [_kv_str("general.architecture", "qwen3")]
+        data = b"GGUF" + struct.pack("<I", 3) + struct.pack("<Q", len(t)) + struct.pack("<Q", len(kv)) + b"".join(kv) + b"".join(t)
+        return [x.shape for x in gguf.read_header(lambda off, n: data[off : off + n]).tensors]
+
+    assert parse([1, 1]) == [[100, 64], [64]]
+    assert parse([1]) == [[1, 100, 64], [1, 1, 64]]  # only a file that pads everything to four is padding
+
+
+@pytest.mark.parametrize("tied", [False, True])
+def test_a_vision_language_base_brings_its_output_layer(monkeypatch, tied):
+    """transformers has no text-only class with an output layer for Qwen3-VL
+    (or 32 others): the base came out headless, and either disagreed with the
+    file or, on a big model, passed as a full map without its lm_head."""
+    from transformers import Qwen3VLConfig
+
+    from modelmap import extract
+    from modelmap.extract import extract_graph
+
+    _serve(monkeypatch, build_gguf(tied=tied).replace(b"qwen3", b"zzzz9"))
+    text = dict(vocab_size=100, hidden_size=64, num_hidden_layers=2, intermediate_size=128, num_attention_heads=4,
+                num_key_value_heads=2, head_dim=16, rope_parameters={"rope_type": "default", "rope_theta": 1e4, "mrope_section": [4, 2, 2]})
+    monkeypatch.setattr(extract.AutoConfig, "from_pretrained", classmethod(
+        lambda cls, repo, **k: Qwen3VLConfig(text_config=text, architectures=["Qwen3VLForConditionalGeneration"])))
+    d = extract_graph("o/tiny-gguf").to_json_dict()
+    assert d["fidelity"] == "full" and d["architecture"] == "Qwen3VLForConditionalGeneration", d["notes"]
+    by = {n["id"]: n for n in d["nodes"]}
+    assert [n["id"] for n in d["nodes"] if n["kind"] == "head"] == ["lm_head"]  # and not the root
+    assert by["lm_head"]["weight_shapes"] == {"weight": [100, 64]}
+    assert d["trace"][-1]["node"] == "lm_head" and d["trace"][-1]["outputs"] == [[1, 7, 100]]
+    assert by["model.layers.0.self_attn.q_proj"]["dtype"] == "q4_k"
+    table = 100 * 64
+    assert d["params_total"] == by["model"]["params"] + (0 if tied else table)
+    if not tied:
+        assert by["lm_head"]["dtype"] == "q6_k"
+    assert not (by[""].get("attrs") or {}).get("_src")  # the wrapper is modelmap's, not a line of transformers
+
+
+def test_a_safetensors_map_says_when_it_lacks_the_checkpoints_output_layer(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from modelmap import extract
+    from modelmap.ids import parse_model_id
+
+    def notes_for(tensors, ids):
+        files = {"f": NS(tensors={t: NS(shape=[4, 4], dtype="BF16") for t in tensors})}
+        monkeypatch.setattr(extract, "get_safetensors_metadata", lambda *a, **k: NS(files_metadata=files))
+        nodes = [NS(id=i, kind=k, weight_shapes={"weight": [4, 4]}, dtype=None) for i, k in ids]
+        notes: list[str] = []
+        extract._apply_dtypes(parse_model_id("o/m"), "main", None, NS(dtype="bfloat16", model_type="qwen3"), nodes, notes)
+        return [n for n in notes if "output layer" in n]
+
+    body = ("model.norm", "norm")
+    assert len(notes_for(["model.norm.weight", "lm_head.weight"], [body])) == 1
+    assert notes_for(["model.norm.weight", "lm_head.weight"], [body, ("lm_head", "head")]) == []
+    assert notes_for(["model.norm.weight"], [body]) == []
+
+
+def _generative_text_configs():
+    from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+    from transformers.models.auto.modeling_auto import MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES
+
+    for kind in MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES:
+        text = (getattr(CONFIG_MAPPING[kind], "sub_configs", None) or {}).get("text_config")
+        if text is not None and getattr(text, "model_type", ""):
+            yield kind, text
+
+
+def test_every_architecture_transformers_knows_gets_its_output_layer():
+    """Not one model: all of them, on whatever transformers is locked. The
+    weekly re-lock runs this, so an architecture that breaks the rule turns
+    the bump red instead of turning up on the site."""
+    from modelmap.extract import UnsupportedArchitectureError, _has_output_layer, _language_model
+
+    built, headless = [], []
+    for kind, text in _generative_text_configs():
+        config = text()
+        config.dtype, config._attn_implementation = "bfloat16", "eager"
+        try:
+            model = _language_model(config)
+        except UnsupportedArchitectureError:
+            continue  # falls back, and the note says so
+        (built if _has_output_layer(model) else headless).append(kind)
+    assert headless == []
+    assert len(built) >= 25 and {"qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "glm4v_moe", "muse_glimmer"} <= set(built)
+
+
 def _serve(monkeypatch, data, base="o/tiny", tags=None):
     from modelmap import extract
 

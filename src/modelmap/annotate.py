@@ -121,7 +121,7 @@ def _source(name: str, module: nn.Module) -> dict[str, Any] | None:
         line = inspect.getsourcelines(cls)[1]
     except (TypeError, OSError):
         return None
-    if not file:
+    if not file or file.startswith(os.path.dirname(__file__)):  # modelmap's own wrapper is nobody's source
         return None
     for root, repo, ref in _roots():
         if file.startswith(root):

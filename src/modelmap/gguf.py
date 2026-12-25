@@ -260,8 +260,21 @@ def _parse(buf: bytes) -> GGUFHeader:
         for d in dims:
             numel *= d
         tensors.append(GGUFTensor(name=name, shape=shape, dtype=GGML_TYPES.get(t, f"type{t}"), numel=numel))
+    _unpad_shapes(tensors)
     notes = _measure_unknown_types(tensors, offsets)
     return GGUFHeader(version=version, kv=kv, tensors=tensors, header_bytes=r.pos, notes=notes)
+
+
+def _unpad_shapes(tensors: list[GGUFTensor]) -> None:
+    """Some writers store every tensor with ggml's full four dimensions, so a
+    202048 × 6656 table reads [1, 1, 202048, 6656] — a vocabulary of one. When
+    the whole file does that (norms included, which have one dimension), the
+    leading ones are padding."""
+    if not tensors or any(len(t.shape) != 4 for t in tensors) or not any(t.shape[:3] == [1, 1, 1] for t in tensors):
+        return
+    for t in tensors:
+        while len(t.shape) > 1 and t.shape[0] == 1:
+            t.shape.pop(0)
 
 
 def _measure_unknown_types(tensors: list[GGUFTensor], offsets: list[int]) -> list[str]:
@@ -685,7 +698,8 @@ _BLOCK_OF_NODE = re.compile(r"(?:^|\.)(?:layers|h|blocks|block)\.(\d+)(?:\.|$)")
 
 
 def verify_against(
-    headers: list[GGUFHeader], *, layers: int | None, hidden: int | None, heads: int | None, params: int
+    headers: list[GGUFHeader], *, layers: int | None, hidden: int | None, heads: int | None, params: int,
+    output_layer: bool = True,
 ) -> tuple[str | None, str]:
     """Does this file hold the architecture someone else's config describes?
 
@@ -705,6 +719,9 @@ def verify_against(
         return f"{heads} attention heads vs the file's {file_heads}", ""
     if isinstance(blocks, int) and layers and blocks < layers:
         return f"{layers} blocks vs the file's {blocks}", ""
+    # named, because the total can hide it: on a big model it is under 1%
+    if not output_layer and any(t.name == "output.weight" for hh in headers for t in hh.tensors):
+        return "no output layer, which the file has", ""
     total = extra = extra_blocks = 0
     seen: set[int] = set()
     for hh in headers:

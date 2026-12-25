@@ -51,6 +51,21 @@ def test_reasons_name_an_unmapped_gguf_architecture():
     assert canary.reason([f"{e.value} — weights view from the GGUF tensor table"]) == "GGUF architecture `qwen4exp`"
 
 
+def test_a_base_model_that_disagrees_is_not_blamed_on_the_architecture():
+    """Four Muse-Glimmer rows read "GGUF architecture `muse-glimmer`", as if
+    upstream had to add it. The base was mapped in full; the bug was here."""
+    unmapped = "no config mapping for GGUF architecture 'muse-glimmer' — weights view from the GGUF tensor table"
+    said = "the model card names org/Base-30B as the model quantized here, but "
+    assert canary.reason([said + "the file does not match it (26.51B parameters vs 27.85B in the file)", unmapped]) == (
+        "OURS? built from `org/Base-30B`, disagrees with the file"
+    )
+    assert canary.reason([said + "it could not be built (AutoModel: AssertionError)", unmapped]) == (
+        "OURS? base `org/Base-30B` could not be built"
+    )
+    # a base nobody may read is not
+    assert canary.reason([said + "its config could not be used (gated)", unmapped]) == "GGUF architecture `muse-glimmer`"
+
+
 def test_a_gguf_that_names_no_architecture_has_a_reason_too():
     # a later shard of a split model, picked on its own: the header is all tensors
     with pytest.raises(gguf.GGUFError) as e:

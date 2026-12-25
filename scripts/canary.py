@@ -68,6 +68,10 @@ def trending(limit: int) -> list[str]:
 # why a model got less than a full map, read off the document's own notes
 # (extract.py / gguf.py / trace.py write them); first match wins
 _REASONS: list[tuple[re.Pattern, str]] = [
+    # a base model was found and ours did not come out like the file: that is a
+    # bug on this side until shown otherwise, not an architecture nobody knows
+    (re.compile(r"names (\S+) as the model quantized here, but the file does not match it"), "OURS? built from `{0}`, disagrees with the file"),
+    (re.compile(r"names (\S+) as the model quantized here, but it could not be built"), "OURS? base `{0}` could not be built"),
     (re.compile(r"model type `([^`]+)` isn't in transformers"), "unknown model type `{0}`"),
     (re.compile(r"requires trust_remote_code"), "custom code (trust_remote_code)"),
     (re.compile(r"no config mapping for GGUF architecture '([^']+)'"), "GGUF architecture `{0}`"),

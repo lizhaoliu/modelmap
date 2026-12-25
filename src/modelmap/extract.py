@@ -351,14 +351,6 @@ def _gguf_from_base(src: Source, revision: str, token: str | None, headers, note
     config = getattr(full, "text_config", None)
     if config is None or isinstance(config, dict):
         config = full
-    try:
-        from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
-
-        lm = MODEL_FOR_CAUSAL_LM_MAPPING_NAMES.get(config.model_type)
-        if lm:
-            config.architectures = [lm]
-    except ImportError:
-        pass
     # a split file keeps these two tables in whichever shard they landed in
     named = {t.name: t for h in headers for t in h.tensors if t.name in ("token_embd.weight", "output.weight")}
     emb = named.get("token_embd.weight")
@@ -368,11 +360,20 @@ def _gguf_from_base(src: Source, revision: str, token: str | None, headers, note
     config.tie_word_embeddings = "output.weight" not in named
     config.dtype = "bfloat16"  # as for header-built configs: shapes don't care, some MoE kernels do
     config._attn_implementation = "eager"
+    # an embedding model's file says how it pools, and holds no output layer
+    pools = head.kv.get(f"{head.architecture}.pooling_type") and "output.weight" not in named
     try:
-        model = _instantiate_meta(config, False)
+        model = _language_model(config, head=not pools)
     except UnsupportedArchitectureError as e:
         notes.append(f"the model card names {base} as the model quantized here, but it could not be built ({e})")
         return None
+    if isinstance(model, TextWithOutputLayer):
+        # what the text model is a part of: the name people know it by
+        config.architectures = getattr(full, "architectures", None) or [type(model.model).__name__]
+        notes.append(
+            f"transformers has no text-only class with an output layer for '{config.model_type}': "
+            f"this is its {type(model.model).__name__} with the file's output layer (lm_head) on top"
+        )
     params = sum(p.numel() for p in model.parameters())
     problem, evidence = gguf.verify_against(
         headers,
@@ -380,6 +381,7 @@ def _gguf_from_base(src: Source, revision: str, token: str | None, headers, note
         hidden=getattr(config, "hidden_size", None),
         heads=getattr(config, "num_attention_heads", None),
         params=params,
+        output_layer=_has_output_layer(model),
     )
     if problem:
         notes.append(
@@ -391,6 +393,65 @@ def _gguf_from_base(src: Source, revision: str, token: str | None, headers, note
         f"mapping for '{head.architecture}'); checked against the file: {evidence}"
     )
     return model, config
+
+
+def _language_model(config, *, head: bool = True):
+    """The text model a config describes, on the meta device, with its output
+    layer — checked on what was built, not on what transformers was expected
+    to have: a map without its lm_head looks complete and is wrong."""
+    try:
+        from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
+
+        lm = MODEL_FOR_CAUSAL_LM_MAPPING_NAMES.get(config.model_type)
+        if lm:
+            config.architectures = [lm]
+    except ImportError:
+        pass
+    model = _instantiate_meta(config, False)
+    if head and not _has_output_layer(model):
+        tied = bool(getattr(config, "tie_word_embeddings", False))
+        try:
+            table = model.get_input_embeddings().weight
+        except (AttributeError, NotImplementedError):
+            return model  # no token table: not a language model
+        width = getattr(config, "hidden_size", None) or table.shape[1]
+        if not tied or table.shape[1] == width:  # a table of another width cannot double as the output layer
+            model = TextWithOutputLayer(model, table, width, tied)
+    return model
+
+
+def _has_output_layer(model) -> bool:
+    get = getattr(model, "get_output_embeddings", None)
+    try:
+        return get is not None and get() is not None
+    except (AttributeError, NotImplementedError):
+        return False
+
+
+class TextWithOutputLayer(torch.nn.Module):
+    """A headless text model plus the output layer its GGUF file holds.
+
+    A third of the vision-language architectures in transformers have no
+    text-only causal-LM class: the output layer exists only on the class that
+    also holds the vision tower, which a GGUF ships separately. The names are
+    the ones every other causal LM (and gguf.hf_module_for) uses."""
+
+    main_input_name = "input_ids"
+
+    def __init__(self, model, table: torch.nn.Parameter, width: int, tied: bool):
+        super().__init__()
+        self.model = model
+        with torch.device("meta"):
+            self.lm_head = torch.nn.Linear(width, table.shape[0], bias=False, dtype=table.dtype)
+        if tied:
+            self.lm_head.weight = table
+        self.eval()
+
+    def get_output_embeddings(self):
+        return self.lm_head
+
+    def forward(self, **inputs):
+        return self.lm_head(self.model(**inputs).last_hidden_state)
 
 
 def _instantiate_meta(config, trust_remote_code: bool):
@@ -665,6 +726,9 @@ def _apply_dtypes(src: Source, revision, token, config, nodes, notes) -> bool:
                     return cur
                 cur = cur.rsplit(".", 1)[0] if "." in cur else None
         return None
+
+    if not any(n.kind == "head" for n in nodes) and any(m.rsplit(".", 1)[-1] == "lm_head" for m in per_module):
+        notes.append("the checkpoint holds an output layer (lm_head) that this map does not show")
 
     votes: dict[str, Counter] = defaultdict(Counter)
     for mod, d in dtype_by_module.items():
