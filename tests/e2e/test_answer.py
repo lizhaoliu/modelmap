@@ -55,11 +55,13 @@ with sync_playwright() as p:
     page.locator(".mm-vram-close").click()
     check("the strip closes from the strip", page.locator(".mm-vrambar").count() == 0 and "lens=" not in page.url, page.url)
 
-    # ---- the planner's popover is not covered by what floats on the map
+    # ---- the planner is not covered by what floats on the map
     page.locator(".mm-btn-plan").click()
+    page.locator(".mm-vram-more").click()
     page.wait_for_selector(".mm-plan-verdict")
     check("planner verdict is visible", page.evaluate(SEEN, ".mm-plan-verdict"))
     page.keyboard.press("Escape")
+    check("Escape folds the planner, not the settings", page.locator(".mm-planner").count() == 0 and page.locator(".mm-vrambar").count() == 1)
 
     # ---- the choice is remembered; far too big gets a count, or a bigger Mac
     model(page, "deepseek-ai/DeepSeek-V3.1")
@@ -69,6 +71,7 @@ with sync_playwright() as p:
     hardware.select_option("Mac 64GB")
     check("Macs get a bigger Mac, not a pile of them", "Mac 512GB" in verdict.inner_text() and "×" not in verdict.inner_text(), verdict.inner_text())
     page.locator(".mm-btn-plan").click()
+    page.locator(".mm-vram-more").click()
     page.wait_for_selector(".mm-planner code")
     check("the CLI command names no device the CLI lacks", "--gpu-memory 48" in page.inner_text(".mm-planner code") and '--gpu "' not in page.inner_text(".mm-planner code"), page.inner_text(".mm-planner code"))
     page.keyboard.press("Escape")

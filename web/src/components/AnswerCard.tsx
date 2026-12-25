@@ -1,17 +1,16 @@
 import { useMemo } from 'react'
 import { canRun, explain, fmtContext, fmtSpeed, generates, isMac, shortName, type Fit } from '../analytics/answer'
 import { useCostStore } from '../analytics/costStore'
+import { deviceName } from '../analytics/plan'
 import { usePlanStore } from '../analytics/planStore'
 import { buildFlowScript } from '../flow/beats'
 import { useFlowStore } from '../flow/flowStore'
 import { useStore } from '../store'
-import { HardwareOptions } from './HardwareOptions'
+import { HardwareSelect } from './HardwareSelect'
+import { openMapSettings } from './MapSettings'
 
-/** step aside on phones, then reframe once whatever was just opened has a size */
-const showMap = () => {
-  window.dispatchEvent(new Event('mm:sheet-close'))
-  setTimeout(() => window.dispatchEvent(new Event('mm:refit')), 60)
-}
+/** on phones the card is a sheet over the map: step aside */
+const showMap = () => window.dispatchEvent(new Event('mm:sheet-close'))
 
 /** Top of the panel (design doc §31): the two questions people arrive with,
  *  answered in words before any number. Everything finer is one click away. */
@@ -23,9 +22,9 @@ export function AnswerCard() {
   const weights = useCostStore((s) => s.assumptions.weights ?? 'stored')
   const setLens = useCostStore((s) => s.setLens)
   const setA = useCostStore((s) => s.setAssumptions)
-  const { gpuName, mem, headroom } = usePlanStore((s) => s.s)
+  const { gpuName: preset, mem, headroom } = usePlanStore((s) => s.s)
+  const gpuName = deviceName(preset, mem)
   const chosen = usePlanStore((s) => s.chosen)
-  const pickGpu = usePlanStore((s) => s.pickGpu)
   const upd = usePlanStore((s) => s.upd)
   const expanded = useStore((s) => s.expanded)
   const flowing = useFlowStore((s) => s.active)
@@ -44,7 +43,7 @@ export function AnswerCard() {
       setA({ weights: f.weights })
       if (f.count > 1) upd({ tp: f.count, pp: 1 })
     }
-    setLens('vram')
+    openMapSettings()
     showMap()
   }
   const onMap = (f: Fit) => lens === 'vram' && weights === f.weights
@@ -58,17 +57,14 @@ export function AnswerCard() {
       <h3>how it works</h3>
       {story.map((s) => <p key={s}>{s}</p>)}
       {doc.trace.length > 0 && !flowing && (
-        <button className="mm-btn mm-answer-watch" onClick={() => { activate(); window.dispatchEvent(new Event('mm:sheet-close')) }}>
+        <button className="mm-btn mm-answer-watch" onClick={() => { activate(); showMap() }}>
           ▶ watch it run{seconds > 0 ? ` · ${seconds} s` : ''}
         </button>
       )}
 
       <h3>can I run it?</h3>
       <label className="mm-answer-hw">on
-        <select value={chosen ? gpuName : ''} onChange={(e) => pickGpu(e.target.value)} aria-label="My hardware">
-          {!chosen && <option value="" disabled>pick your hardware…</option>}
-          <HardwareOptions />
-        </select>
+        <HardwareSelect label="My hardware" />
       </label>
       <div className="mm-answer-verdict" aria-live="polite">
         {!chosen && <p>It takes about {a.needs.map((n) => `${n.gb} GB ${at(n.weights)}`).join(', or ')}.</p>}
@@ -98,7 +94,7 @@ export function AnswerCard() {
       <p className="mm-answer-foot">
         {a.weightsOnly ? 'estimate, counting the weights only' : generates(doc) ? `estimate for one ${a.T.toLocaleString('en-US')}-token chat` : 'estimate'}
         {' · '}
-        <button className="mm-link" onClick={() => (lens === 'vram' ? setLens('none') : open())}>{lens === 'vram' ? 'hide settings' : 'more settings'}</button>
+        <button className="mm-link" onClick={() => (lens !== 'none' ? setLens('none') : open())}>{lens !== 'none' ? 'hide settings' : 'more settings'}</button>
       </p>
     </section>
   )

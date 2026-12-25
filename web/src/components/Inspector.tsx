@@ -1,3 +1,4 @@
+import { describe } from '../analytics/describe'
 import { fmtBytes, fmtDtype, fmtInt, fmtMacs, type Cost } from '../analytics/cost'
 import { useCostStore } from '../analytics/costStore'
 import { fmtParams, fmtPct, leafName } from '../fmt'
@@ -121,6 +122,7 @@ export function Inspector() {
     )
   }
 
+  const says = describe(node, doc, index)
   const repeat = index.repeatByRep.get(node.id)
   const io = index.traceByNode.get(node.id)
   const weights = node.weight_shapes ? Object.entries(node.weight_shapes) : []
@@ -137,6 +139,13 @@ export function Inspector() {
           copy link
         </button>
       </div>
+      {says.what && (
+        <div className="mm-says">
+          <p>{says.what}</p>
+          {says.place && <p className="mm-dim">{says.place}</p>}
+          {says.byName && <p className="mm-dim">Going by its name: this model’s code isn’t available here.</p>}
+        </div>
+      )}
       <p className="mm-path">{node.id || '(root)'}</p>
       <dl className="mm-kv">
         <dt>class</dt>

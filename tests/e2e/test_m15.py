@@ -58,7 +58,7 @@ with sync_playwright() as p:
     badge_after = page.locator(".react-flow__node[data-id='model.layers'] .mm-params").inner_text()
     check("weights toggle re-prices the nodes live", badge_before != badge_after, f"{badge_before} → {badge_after}")
     check("precision travels in the URL", "w=int4" in page.url, page.url)
-    check("assumptions chip shows the precision", "int4 weights" in page.inner_text(".mm-lens-assume"))
+    check("says when the context is longer than the model was made for", "40,960" in page.inner_text(".mm-vram-past"))
     page.screenshot(path=f"{SHOTS}/m15-1-vram.png")
     # attention nodes carry the KV share in their hover detail — on screen
     # without a click, the first view opens one block of the stack

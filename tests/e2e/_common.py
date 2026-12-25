@@ -24,6 +24,14 @@ def finish() -> None:
     sys.exit(1 if _failures else 0)
 
 
+def color_by(page, lens: str) -> None:
+    """Color the map by one of the lenses: open the settings if need be."""
+    if not page.locator(".mm-vrambar").count():
+        page.locator(".mm-btn-plan").click()
+        page.wait_for_selector(".mm-vrambar")
+    page.select_option("select[aria-label='color the map by']", lens)
+
+
 def open_util(page, label: str) -> None:
     """Click a site-wide utility (token, theme, shortcuts): inline in the top
     bar on wide screens, inside the "⋯" menu below 1800 px."""

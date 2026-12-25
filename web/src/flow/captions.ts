@@ -1,5 +1,6 @@
 import type { GNode, GraphDoc } from '../types'
 import type { Beat } from './beats'
+import { sight } from '../analytics/describe'
 
 const int = (n: number) => n.toLocaleString('en-US')
 
@@ -44,7 +45,7 @@ export function caption(node: GNode, doc: GraphDoc, beat: Beat): string {
         : 'token ids become dense vectors'
     case 'attention':
       return heads
-        ? `${heads} heads${kv && kv !== heads ? ` (${kv} shared KV)` : ''} let every position attend to earlier positions and mix in their information`
+        ? `${heads} heads${kv && kv !== heads ? ` (${kv} shared KV)` : ''} let every position attend to ${sight(node, doc) === 'back' ? 'earlier positions' : 'every other'} and mix in their information`
         : 'positions attend to each other and exchange information'
     case 'mlp':
       return inter && d

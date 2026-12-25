@@ -1,7 +1,7 @@
 """M5 acceptance: cost lens — active params on the MoE, heat + badges, what-if T scaling, URL state."""
 from playwright.sync_api import sync_playwright
 
-from _common import BASE, SHOTS, check, finish
+from _common import BASE, SHOTS, check, color_by, finish
 
 with sync_playwright() as p:
     b = p.chromium.launch(headless=True)
@@ -15,7 +15,7 @@ with sync_playwright() as p:
     page.wait_for_selector(".react-flow__node", timeout=90000)
     check("lens off by default: badges are params", "6.95B" in page.locator(".react-flow__node", has_text="layers").inner_text() or "B" in page.locator(".mm-params").first.inner_text())
 
-    page.locator(".mm-lens-btn", has_text="compute").click()
+    color_by(page, "compute")
     page.wait_for_timeout(400)
     check("lens=compute in URL", "lens=compute" in page.url)
     insp = page.locator(".mm-inspector").inner_text()
@@ -30,17 +30,15 @@ with sync_playwright() as p:
     page.screenshot(path=f"{SHOTS}/cost-1-compute.png")
 
     # kv lens + what-if T
-    page.locator(".mm-lens-btn", has_text="kv").click()
+    color_by(page, "kv")
     page.wait_for_timeout(300)
-    chip = page.locator(".mm-lens-assume").inner_text()
-    check("assumptions chip shows KV at T", "KV" in chip, chip)
-    page.locator(".mm-lens-assume").click()
-    page.wait_for_selector(".mm-whatif")
-    slider = page.locator(".mm-whatif input[type=range]")
+    chip = page.locator(".mm-vram-readout b").inner_text()
+    check("settings show the KV cache at T", "KV" in chip, chip)
+    slider = page.locator(".mm-vram-ctx input[type=range]")
     slider.fill("12")  # 131072
     page.wait_for_timeout(300)
     check("T=131072 in URL", "T=131072" in page.url, page.url)
-    chip2 = page.locator(".mm-lens-assume").inner_text()
+    chip2 = page.locator(".mm-vram-readout b").inner_text()
     check("KV grows with T", chip2 != chip and "GB" in chip2, chip2)
     page.keyboard.press("Escape")
 

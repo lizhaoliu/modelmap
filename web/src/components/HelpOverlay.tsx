@@ -11,8 +11,9 @@ const ROWS: [string, string][] = [
   ['?', 'this help'],
   ['⚡ live', 'run small models in your browser: real attention, logit lens, generation'],
   ['export ▾', 'PNG / SVG of this view · Markdown · CSV · JSON · DOT · embed code'],
-  ['fit?', 'serving + fine-tuning planner: GPUs × memory, TP / PP split, max context'],
-  ['vram lens', 'the planner on the map: weights + KV per module, context / precision / GPU knobs, fits?'],
+  ['can I run it?', 'settings on the map: your hardware, context, precision, and whether it fits'],
+  ['… color by', 'recolor the map by parameters, compute, activations or KV cache'],
+  ['… GPUs & fine-tuning', 'several GPUs, TP / PP split, speed, LoRA / QLoRA / full fine-tuning'],
 ]
 
 export function HelpOverlay({ onClose }: { onClose: () => void }) {

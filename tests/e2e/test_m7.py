@@ -8,7 +8,7 @@ import tempfile
 
 from playwright.sync_api import sync_playwright
 
-from _common import BASE, SHOTS, check, finish
+from _common import BASE, SHOTS, check, color_by, finish
 
 # a local checkpoint: gpt2's config.json alone is enough for a full-fidelity map
 LOCAL = tempfile.mkdtemp(prefix="mm-local-")
@@ -67,9 +67,12 @@ with sync_playwright() as p:
 
     # ---- planner
     page.locator(".mm-btn-plan").click()
+    page.locator(".mm-vram-more").click()
     page.wait_for_selector(".mm-planner")
+    check("planner: no verdict before anyone names their hardware", page.locator(".mm-plan-verdict").count() == 0)
+    page.select_option("select[aria-label='GPU']", "H100 80GB")
     verdict = page.locator(".mm-plan-verdict").inner_text()
-    check("planner default (1× 80 GB) fits Qwen3-8B", verdict.lower() == "fits", verdict)
+    check("planner: 1× H100 fits Qwen3-8B", verdict.lower() == "fits on 1× h100", verdict)
     page.locator(".mm-plan-grid input[type=number]").first.fill("8")  # memory GB
     page.wait_for_timeout(200)
     check("planner: 8 GB does not fit", "not" in page.locator(".mm-plan-verdict").inner_text().lower())
@@ -105,8 +108,8 @@ with sync_playwright() as p:
     page.locator(".react-flow__node", has_text="q_proj").first.click(); page.wait_for_timeout(300)
     insp = page.locator(".mm-inspector").inner_text()
     check("GGUF: q_proj dtype shows the quant type and bpw", "Q4_K" in insp and "bpw" in insp, insp[:300])
-    page.locator(".mm-lens-btn", has_text="memory").click(); page.wait_for_timeout(300)
-    page.locator(".mm-lens-btn", has_text="memory").click()
+    color_by(page, "memory"); page.wait_for_timeout(300)
+    page.locator(".mm-vram-close").click()
     page.locator(".react-flow__pane").click(position={"x": 5, "y": 5}); page.wait_for_timeout(200)
     sel.select_option("Q8_0")
     page.wait_for_timeout(500)
