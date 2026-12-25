@@ -20,7 +20,6 @@ of the text steps (a real forward encodes the image first).
 from __future__ import annotations
 
 import copy
-import itertools
 import logging
 import re
 from typing import Any
@@ -29,6 +28,7 @@ import torch
 from torch import nn
 
 from modelmap.schema import TraceStep
+from modelmap.trace import Recorder, Traced
 
 log = logging.getLogger(__name__)
 
@@ -83,23 +83,6 @@ def _pixel_input(vc, device: str, dtype: torch.dtype) -> tuple[list[Any], dict[s
     return [torch.zeros((1, ch, h, w), device=device, dtype=dtype)], {}, f"{ch}×{h}×{w} image"
 
 
-def _hook_all(module: nn.Module, prefix: str, sink: list[TraceStep], counter):
-    from modelmap.trace import _tensor_shapes
-
-    handles = []
-    for name, m in module.named_modules():
-        full = f"{prefix}.{name}" if name else prefix
-
-        def hook(mod, args, kwargs, output, full=full):
-            sink.append(TraceStep(
-                step=next(counter), node=full,
-                inputs=_tensor_shapes((args, kwargs)), outputs=_tensor_shapes(output),
-            ))
-
-        handles.append(m.register_forward_hook(hook, with_kwargs=True))
-    return handles
-
-
 def _run(module: nn.Module, args: list[Any], kwargs: dict[str, Any]) -> None:
     with torch.no_grad():
         try:
@@ -108,43 +91,45 @@ def _run(module: nn.Module, args: list[Any], kwargs: dict[str, Any]) -> None:
             module(pixel_values=args[0], **kwargs)
 
 
-def trace_towers(model: nn.Module, config) -> tuple[list[TraceStep], list[str]]:
-    """Trace every auxiliary encoder the config declares (vision, audio)."""
-    steps: list[TraceStep] = []
-    notes: list[str] = []
+def trace_towers(model: nn.Module, config) -> tuple[Traced, list[str]]:
+    """Trace every auxiliary encoder the config declares (vision, audio).
+    Also returns the module each one's result comes out of."""
+    out = Traced([], "full")
+    ends: list[str] = []
     for key, pat, label in (("vision_config", _VISION_CLS, "vision"), ("audio_config", _AUDIO_CLS, "audio")):
         if getattr(config, key, None) is None:
             continue
-        s, n = _trace_tower(model, config, key, pat, label)
-        steps += s
-        notes += n
-    return steps, notes
+        t = _trace_tower(model, config, key, pat, label)
+        out.steps += t.steps
+        out.links += t.links
+        out.notes += t.notes
+        if t.steps:
+            ends.append(t.steps[-1].node)
+    return out, ends
 
 
-def _trace_tower(model: nn.Module, config, cfg_key: str, cls_pat: re.Pattern, label: str) -> tuple[list[TraceStep], list[str]]:
+def _trace_tower(model: nn.Module, config, cfg_key: str, cls_pat: re.Pattern, label: str) -> Traced:
     found = find_tower(model, cls_pat)
     if not found:
-        return [], [f"no {label} encoder module found to trace"]
+        return Traced([], "structural", [f"no {label} encoder module found to trace"])
     name, tower = found
     vc = _tower_config(config, tower, cfg_key)
     if vc is None:
-        return [], [f"{label} tower {name}: no config to build an input from"]
+        return Traced([], "structural", [f"{label} tower {name}: no config to build an input from"])
     notes: list[str] = []
     dtype = next(tower.parameters()).dtype
 
     # ---- A: standalone on the meta device -------------------------------
-    steps: list[TraceStep] = []
-    handles = _hook_all(tower, name, steps, itertools.count())
+    rec = Recorder()
     try:
         args, kwargs, desc = _pixel_input(vc, "meta", dtype)
-        _run(tower, args, kwargs)
+        with rec.listening(tower, name):
+            _run(tower, args, kwargs)
         notes.append(f"{label} tower traced standalone on the meta device ({desc})")
-        return steps + _trace_projector(model, config, name, steps), notes
+        return _with_projector(model, config, name, rec.steps, list(rec.links), notes)
     except Exception as e:
         log.debug("meta vision trace failed: %s", e)
-    finally:
-        for h in handles:
-            h.remove()
+    steps: list[TraceStep] = []
 
     # ---- B: shallow twin on the CPU --------------------------------------
     depth_attr = next((a for a in _DEPTH_ATTRS if hasattr(vc, a)), None)
@@ -168,21 +153,18 @@ def _trace_tower(model: nn.Module, config, cfg_key: str, cls_pat: re.Pattern, la
                 torch.set_default_dtype(prev)
             twin.eval()
             twin_dtype = attempt_dtype
-            steps = []
-            handles = _hook_all(twin, name, steps, itertools.count())
-            try:
-                args, kwargs, desc = _pixel_input(vc2, "cpu", attempt_dtype)
+            rec = Recorder()
+            args, kwargs, desc = _pixel_input(vc2, "cpu", attempt_dtype)
+            with rec.listening(twin, name):
                 _run(twin, args, kwargs)
-            finally:
-                for h in handles:
-                    h.remove()
+            steps = rec.steps
             del twin
             break
         except Exception as e:  # e.g. bf16 conv unsupported on this CPU → retry fp32
             log.debug("twin (%s) failed: %s", attempt_dtype, e)
             steps = []
     if not steps:
-        return [], [f"{label} tower {name} could not be traced (no standalone or twin forward)"]
+        return Traced([], "structural", [f"{label} tower {name} could not be traced (no standalone or twin forward)"])
 
     real_names = {n for n, _ in model.named_modules()}
     steps = [s for s in steps if s.node in real_names]
@@ -191,10 +173,18 @@ def _trace_tower(model: nn.Module, config, cfg_key: str, cls_pat: re.Pattern, la
         f"{label} tower traced with a shallow CPU twin ({desc}, {twin_dtype!s}); "
         f"1 of {real_depth} identical blocks run, its shapes replicated per block"
     )
-    return steps + _trace_projector(model, config, name, steps), notes
+    links = [(a, b) for a, b in rec.links if a in real_names and b in real_names]
+    return _with_projector(model, config, name, steps, links, notes)
 
 
-def _trace_projector(model: nn.Module, config, tower_name: str, tower_steps: list[TraceStep]) -> list[TraceStep]:
+def _with_projector(model, config, name: str, steps: list[TraceStep], links: list[tuple[str, str]], notes: list[str]) -> Traced:
+    p = _trace_projector(model, config, name, steps)
+    if p.steps:
+        links = links + p.links + [(name, p.steps[-1].node)]
+    return Traced(steps + p.steps, "full", notes, links)
+
+
+def _trace_projector(model: nn.Module, config, tower_name: str, tower_steps: list[TraceStep]) -> Traced:
     """CLIP/SigLIP-style models keep the vision→text projector outside the
     tower; run it on a tensor shaped like the tower's output. Best-effort:
     meta first, then a CPU twin of the projector class; silent on failure."""
@@ -204,17 +194,16 @@ def _trace_projector(model: nn.Module, config, tower_name: str, tower_steps: lis
         None,
     )
     if not proj:
-        return []
+        return Traced([], "structural")
     pname, pmod = proj
     tower_out = next((s.outputs for s in reversed(tower_steps) if s.node == tower_name), None)
     if not tower_out:
-        return []
+        return Traced([], "structural")
     shape = list(tower_out[0])
     # CLIP-style "default" feature selection drops the CLS token before projecting
     if getattr(config, "vision_feature_select_strategy", None) == "default" and len(shape) == 3:
         shape[1] = max(1, shape[1] - 1)
     dtype = next(pmod.parameters()).dtype
-    steps: list[TraceStep] = []
     for device, module_factory in (("meta", lambda: pmod), ("cpu", lambda: type(pmod)(config))):
         try:
             prev = torch.get_default_dtype()
@@ -225,22 +214,16 @@ def _trace_projector(model: nn.Module, config, tower_name: str, tower_steps: lis
             finally:
                 torch.set_default_dtype(prev)
             module.eval()
-            steps = []
-            handles = _hook_all(module, pname, steps, itertools.count())
-            try:
-                x = torch.zeros(shape, device=device, dtype=dtype if device == "meta" else torch.float32)
-                with torch.no_grad():
-                    module(x)
-            finally:
-                for h in handles:
-                    h.remove()
-            if steps:
+            rec = Recorder()
+            x = torch.zeros(shape, device=device, dtype=dtype if device == "meta" else torch.float32)
+            with torch.no_grad(), rec.listening(module, pname):
+                module(x)
+            if rec.steps:
                 real = {n for n, _ in model.named_modules()}
-                return [s for s in steps if s.node in real]
+                return Traced([s for s in rec.steps if s.node in real], "full", links=[(a, b) for a, b in rec.links if a in real and b in real])
         except Exception as e:
             log.debug("projector trace on %s failed: %s", device, e)
-            steps = []
-    return []
+    return Traced([], "structural")
 
 
 def _replicate_blocks(steps: list[TraceStep], real_names: set[str], depth: int) -> list[TraceStep]:

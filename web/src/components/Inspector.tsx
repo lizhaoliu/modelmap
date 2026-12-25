@@ -1,6 +1,7 @@
 import { describe } from '../analytics/describe'
 import { fmtBytes, fmtDtype, fmtInt, fmtMacs, type Cost } from '../analytics/cost'
 import { useCostStore } from '../analytics/costStore'
+import { drawn } from '../analytics/parts'
 import { fmtParams, fmtPct, leafName } from '../fmt'
 import { useStore } from '../store'
 import { AnswerCard } from './AnswerCard'
@@ -14,9 +15,19 @@ const CONFIG_KEYS = [
 ]
 
 /** Cost rows for a node (or the whole model when `cost` is the root). */
-function CostRows({ cost, rootCost, T, B, isRoot, kvLayers, weights }: { cost: Cost; rootCost: Cost; T: number; B: number; isRoot?: boolean; kvLayers?: number; weights?: string }) {
+function CostRows({ cost, rootCost, T, B, isRoot, kvLayers, weights, gen }: { gen?: boolean; cost: Cost; rootCost: Cost; T: number; B: number; isRoot?: boolean; kvLayers?: number; weights?: string }) {
   const tokens = Math.max(1, T * B)
   const share = (a: number, b: number) => (b > 0 ? ` · ${fmtPct(a, b)}` : '')
+  if (gen)
+    return (
+      <>
+        <h3>cost</h3>
+        <dl className="mm-kv mm-cost">
+          <dt title="parameters × bytes at the stored dtype (or the chosen precision)">weights</dt>
+          <dd>{fmtBytes(cost.paramBytes)}{weights ? <span className="mm-dim"> · {weights}</span> : null}{share(cost.paramBytes, rootCost.paramBytes)}</dd>
+        </dl>
+      </>
+    )
   return (
     <>
       <h3>cost <span className="mm-dim">(estimates · T {fmtInt(T)} · B {B})</span></h3>
@@ -105,7 +116,7 @@ export function Inspector() {
           ))}
         </dl>
         <Treemap parent="" overview />
-        {showCost && <CostRows cost={report.root} rootCost={report.root} T={report.assumptions.T} B={report.assumptions.B} isRoot kvLayers={report.kvLayers} weights={report.assumptions.weightBytes != null ? report.assumptions.weights : undefined} />}
+        {showCost && <CostRows cost={report.root} rootCost={report.root} T={report.assumptions.T} B={report.assumptions.B} isRoot gen={drawn(doc)} kvLayers={report.kvLayers} weights={report.assumptions.weightBytes != null ? report.assumptions.weights : undefined} />}
         {showCost && report.notes.length > 0 && <p className="mm-hint">{report.notes.join(' · ')}</p>}
         {doc.notes.length > 0 && (
           <div className="mm-notes">
@@ -218,7 +229,7 @@ export function Inspector() {
       </div>
       <Treemap parent={node.id} />
       {showCost && report.byNode.get(node.id) && (
-        <CostRows cost={report.byNode.get(node.id)!} rootCost={report.root} T={report.assumptions.T} B={report.assumptions.B} weights={report.assumptions.weightBytes != null ? report.assumptions.weights : undefined} />
+        <CostRows gen={drawn(doc)} cost={report.byNode.get(node.id)!} rootCost={report.root} T={report.assumptions.T} B={report.assumptions.B} weights={report.assumptions.weightBytes != null ? report.assumptions.weights : undefined} />
       )}
       {weights.length > 0 && (
         <>

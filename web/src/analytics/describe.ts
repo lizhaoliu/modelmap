@@ -6,8 +6,9 @@
  */
 import { fmtPct } from '../fmt'
 import type { GNode, GraphDoc, GraphIndex } from '../types'
-import { generates } from './answer'
+import { generates, STACK } from './answer'
 import { fmtInt, LINEAR_ATTN, textConfig, VISION } from './cost'
+import { asModel, partOf, piece, readsBothWays, whatPart } from './parts'
 
 const num = (c: Record<string, unknown>, ...keys: string[]) => {
   for (const k of keys) if (typeof c[k] === 'number') return c[k] as number
@@ -23,6 +24,11 @@ const inEncoder = (id: string) => /(^|\.)encoder(\.|$)/.test(id)
  *  'all' = everything, null = the model's code isn't there to tell. */
 export function sight(node: GNode, doc: GraphDoc): 'back' | 'all' | null {
   if (isImage(doc, node.id)) return 'all'
+  const part = partOf(doc, node.id)
+  if (part) {
+    const both = part.role === 'reads' ? readsBothWays(part) : true
+    return both == null ? null : both ? 'all' : 'back'
+  }
   if (encDec(doc)) return inEncoder(node.id) ? 'all' : 'back'
   if (doc.fidelity === 'weights' || !doc.architecture) return null
   return generates(doc) ? 'back' : 'all'
@@ -32,18 +38,25 @@ export function sight(node: GNode, doc: GraphDoc): 'back' | 'all' | null {
 function layerOf(node: GNode, index: GraphIndex): GNode | null {
   let found: GNode | null = null
   for (let n: GNode | undefined = node; n; n = n.parent != null ? index.byId.get(n.parent) : undefined)
-    if (n.parent != null && index.repeatsByParent.has(n.parent) && /(^|\.)(layers|h|blocks?|layer)$/.test(n.parent)) found = n
+    if (n.parent != null && index.repeatsByParent.has(n.parent) && STACK.test(n.parent)) found = n
   return found
 }
 
-function what(node: GNode, doc: GraphDoc, index: GraphIndex): string | null {
+function what(node: GNode, whole: GraphDoc, index: GraphIndex): string | null {
   const { id, kind, cls } = node
+  const part = partOf(whole, id)
+  if (part) {
+    const said = whatPart(node, part, whole, index, layerOf(node, index)?.id === id)
+    if (said !== undefined) return said
+  }
+  const doc = part ? asModel(whole, part) : whole
+  const root = part?.name ?? ''
   const leaf = leafOf(id)
   const kids = index.children.get(id) ?? []
   const c = textConfig(doc)
   const vision = isImage(doc, id)
   const vc = (VISION.test(id) ? doc.config.vision_config ?? {} : doc.config) as Record<string, unknown>
-  const one = vision ? 'patch' : isSpeech(doc) && inEncoder(id) ? 'moment of the recording' : 'token'
+  const one = part && part.role !== 'reads' ? piece(part, id) : vision ? 'patch' : isSpeech(doc) && inEncoder(id) ? 'moment of the recording' : 'token'
   const io = index.traceByNode.get(id)
   const last = (shapes?: number[][]) => shapes?.[0]?.at(-1)
   const table = Object.values(node.weight_shapes ?? {}).find((w) => w.length === 2)
@@ -59,7 +72,7 @@ function what(node: GNode, doc: GraphDoc, index: GraphIndex): string | null {
   const inAttention = above((n) => n.kind === 'attention') || inLinearAttn
   const isMlp = (n: GNode) => n.kind === 'mlp' || /LayerFF$|ActDense$/.test(n.cls) // T5 names its MLP by its layers
   const inMlp = above((n) => isMlp(n) || n.kind === 'moe')
-  const view = sight(node, doc)
+  const view = sight(node, whole)
   const looks = view === 'back' ? 'looks back at the ones before it' : view === 'all' ? 'looks at all the others' : 'looks at other ones'
   const layerCount = (p: string) => (index.children.get(p) ?? []).reduce((s, k) => s + (index.repeatByRep.get(k.id)?.count ?? 1), 0)
   const stack = (p: string) => `The ${layerCount(p)} layers, one after another. Each works on what the one before it made.`
@@ -76,7 +89,7 @@ function what(node: GNode, doc: GraphDoc, index: GraphIndex): string | null {
   if (kind === 'attention') {
     if (/cross_?attention|EncDecAttention|encoder_attn/i.test(`${leaf} ${cls}`)) return `Lets the token being written look at what the encoder read, and take in what matters.`
     const heads = vision ? num(vc, 'num_heads', 'num_attention_heads') : num(c, 'num_attention_heads', 'n_head', 'n_heads', 'num_heads')
-    return `Each ${one} ${looks} and takes in what matters to it. This is where context comes in.${heads && heads > 1 ? ` It happens ${heads} times side by side (heads).` : ''}`
+    return `Each ${one} ${looks} and takes in what matters to it.${part && part.role !== 'reads' ? '' : ' This is where context comes in.'}${heads && heads > 1 ? ` It happens ${heads} times side by side (heads).` : ''}`
   }
   if (inAttention && (kind === 'linear' || kind === 'module') && !kids.length) {
     if (/^(q|query|q_proj|q_lin|to_q|query_proj)$/.test(leaf)) return `Makes the query: what each ${one} is looking for.`
@@ -132,10 +145,10 @@ function what(node: GNode, doc: GraphDoc, index: GraphIndex): string | null {
     if (/ngram/i.test(leaf) && table) return `Looks up the last few tokens as a group, in a table of ${fmtInt(table[0])} rows. Only the rows it needs are read.`
     if (table && !kids.length && /Embedding/.test(cls)) return `Looks up rows of ${fmtInt(table[1])} numbers in a table of ${fmtInt(table[0])}.`
   }
-  if (kind === 'head' || (above((n) => n.kind === 'head') && leaf === 'decoder') || leaf === 'vocab_projector' || (node.parent === '' && leaf === 'proj_out')) {
+  if (kind === 'head' || (above((n) => n.kind === 'head') && leaf === 'decoder') || leaf === 'vocab_projector' || (node.parent === root && leaf === 'proj_out')) {
     const vocab = num(c, 'vocab_size')
     if (vocab && (/^(lm_head|embed_out|output|cls|predictions|decoder|vocab_projector|proj_out)$/.test(leaf) || wide.out === vocab))
-      return generates(doc) || encDec(doc) ? `Turns the final numbers into a score for each of the ${fmtInt(vocab)} tokens that could come next.`
+      return !part && (generates(doc) || encDec(doc)) ? `Turns the final numbers into a score for each of the ${fmtInt(vocab)} tokens that could come next.`
         : doc.fidelity === 'weights' ? 'Turns the final numbers into a score for each token of the vocabulary.' : `Scores all ${fmtInt(vocab)} tokens of the vocabulary for each position in the text.`
     if (/^(classifier|score)$/.test(leaf)) return `Turns the final numbers into a score for each of the ${wide.out ? `${fmtInt(wide.out)} ` : ''}answers the model can give.`
   }
@@ -170,9 +183,9 @@ function what(node: GNode, doc: GraphDoc, index: GraphIndex): string | null {
   if (encDec(doc) && leaf === 'encoder' && kids.length) return `Reads the whole ${isSpeech(doc) ? 'recording' : 'text'} at once, for the decoder to look at.`
   if (encDec(doc) && leaf === 'decoder' && kids.length) return 'Writes the answer one token at a time, looking back at what the encoder read.'
   if (leaf === 'language_model' && kids.length) return 'The language model: text and everything turned into tokens come together here.'
-  if (kids.length && node.parent === '' && (index.children.get('') ?? []).length > 1 && has(node, (n) => index.repeatsByParent.has(n.id))) return 'The body of the model: everything between what goes in and the final scores.'
+  if (!part && kids.length && node.parent === '' && (index.children.get('') ?? []).length > 1 && has(node, (n) => index.repeatsByParent.has(n.id))) return 'The body of the model: everything between what goes in and the final scores.'
   if (kids.length === 1 && inner && has(inner, (n) => n.kind === 'attention')) return stack(inner.id)
-  if (kind === 'linear' && !kids.length && wide.in && wide.out) return `Multiplies each ${one}’s numbers by a learned matrix: ${fmtInt(wide.in)} in, ${fmtInt(wide.out)} out.`
+  if (kind === 'linear' && !kids.length && wide.in && wide.out) return `Multiplies ${part && part.role !== 'reads' ? 'its' : `each ${one}’s`} numbers by a learned matrix: ${fmtInt(wide.in)} in, ${fmtInt(wide.out)} out.`
   return null
 }
 

@@ -293,8 +293,13 @@ def _cost(args) -> None:
     keys = [k for k in ("hidden_size", "num_hidden_layers", "num_attention_heads", "num_key_value_heads", "head_dim", "intermediate_size", "vocab_size", "max_position_embeddings", "num_experts", "n_routed_experts", "num_experts_per_tok") if k in cfg]
     if keys:
         print("  config        " + "  ".join(f"{k}={cfg[k]}" for k in keys))
-    print(f"  assumptions   T={a['T']:,}  B={a['B']}  dtype={a['dtype']}")
-    print(f"  compute       {fmt_big(c['macs_per_token'], 'MAC')}/token  ·  {fmt_big(c['macs_per_forward'], 'MAC')} per forward")
+    for p in s["parts"] if len(s["parts"]) > 1 else []:
+        print(f"  part          {p['name']}  {p['cls']}  {fmt_params(p['params'] or 0)}  ·  {fmt_bytes(p['weight_bytes'] or 0)}")
+    if s["parts"]:
+        print(f"  compute       {fmt_big(c['macs_per_forward'], 'MAC')} for one pass over a small picture")
+    else:
+        print(f"  assumptions   T={a['T']:,}  B={a['B']}  dtype={a['dtype']}")
+        print(f"  compute       {fmt_big(c['macs_per_token'], 'MAC')}/token  ·  {fmt_big(c['macs_per_forward'], 'MAC')} per forward")
     print(f"  weights       {fmt_bytes(c['weight_bytes'])} at {a.get('weights') or 'stored dtypes'}")
     print(f"  activations   {fmt_bytes(c['activation_bytes'])} summed  ·  largest {fmt_bytes(c['largest_activation_bytes'])} ({c['largest_activation_node'] or '—'})")
     if c["kv_bytes_per_token"]:

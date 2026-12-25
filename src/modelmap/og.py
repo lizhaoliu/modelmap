@@ -131,6 +131,8 @@ def _facts(doc: dict, rep) -> tuple[str, list[str]]:
     kv = _num(c, "num_key_value_heads")
     if heads:
         parts.append(f"{int(heads)} heads" + (f" / {int(kv)} KV" if kv and kv != heads else ""))
+    if len(doc.get("parts") or []) > 1:
+        parts.append(" → ".join(p["name"] for p in doc["parts"]))
     ctx = _num(c, "max_position_embeddings", "n_positions")
     if ctx:
         parts.append(f"ctx {int(ctx):,}" if ctx < 8192 else f"ctx {int(ctx) // 1024}k" if ctx < 1 << 20 else f"ctx {ctx / (1 << 20):g}M")
@@ -139,7 +141,7 @@ def _facts(doc: dict, rep) -> tuple[str, list[str]]:
         second.append(f"weights {fmt_bytes(rep.root.param_bytes)}")
     if rep.root.kv_per_token:
         second.append(f"KV {fmt_bytes(rep.root.kv_per_token)}/token")
-    if rep.root.macs:
+    if rep.root.macs and not doc.get("parts"):
         second.append(f"{fmt_params(rep.root.macs / 4096)} MACs/token")
     return " · ".join(parts), second
 
@@ -168,9 +170,12 @@ def _strip(d: ImageDraw.ImageDraw, doc: dict, index, box: tuple[int, int, int, i
             return max(reps, key=lambda r: r["count"])
         return index.repeat_by_rep.get(n["id"])
 
+    parts = len(doc.get("parts") or []) > 1
+
     def nested_stack(n):
         """A stack inside a tower (visual → blocks ×32): the largest repeat
-        within two levels, with the container that holds it."""
+        within two levels, with the container that holds it. A text encoder in
+        a pipeline is a whole model, one level deeper."""
         frontier = [(n, 0)]
         best = None
         while frontier:
@@ -178,7 +183,7 @@ def _strip(d: ImageDraw.ImageDraw, doc: dict, index, box: tuple[int, int, int, i
             for r in index.repeats_by_parent.get(cur["id"], []):
                 if best is None or r["count"] * index.by_id[r["representative"]]["params"] > best[0]:
                     best = (r["count"] * index.by_id[r["representative"]]["params"], r, cur)
-            if depth < 2:
+            if depth < 2 + parts:
                 frontier.extend((k, depth + 1) for k in index.children.get(cur["id"], []))
         return best[1:] if best else None
 
@@ -187,7 +192,7 @@ def _strip(d: ImageDraw.ImageDraw, doc: dict, index, box: tuple[int, int, int, i
     # a bare container holding the real stack (`model` in *ForCausalLM, or
     # `language_model` inside it) is opened so the chain reads embed → blocks → head
     frontier = list(top)
-    depth = 0
+    depth = 3 if parts else 0  # the parts of a pipeline are the picture: not opened
     while frontier and depth < 3:
         nxt: list[dict] = []
         opened = False

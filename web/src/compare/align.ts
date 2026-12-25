@@ -47,6 +47,18 @@ const leaf = (id: string) => id.split('.').pop() ?? id
 const fmt = (v: unknown): string | null =>
   v == null ? null : typeof v === 'object' ? JSON.stringify(v) : String(v)
 
+/** What a generator is configured by is the config of the part that draws: its
+ *  document's own names only the pipeline. */
+export const settings = (doc: GraphDoc): Record<string, unknown> =>
+  doc.parts?.find((p) => p.role === 'draws')?.config ?? doc.config
+
+/** Generators share no vocabulary of settings, so each is compared on all of
+ *  its own; language models on the ones that shape them. */
+const configKeys = (a: GraphDoc, b: GraphDoc) =>
+  a.parts?.length && b.parts?.length
+    ? Object.keys({ ...settings(a), ...settings(b) }).filter((k) => !k.startsWith('_') && k !== 'transformers_version')
+    : CONFIG_KEYS
+
 export function align(docA: GraphDoc, ia: GraphIndex, docB: GraphDoc, ib: GraphIndex): Alignment {
   const pairs: Pair[] = []
   const byA = new Map<string, Pair>()
@@ -126,8 +138,9 @@ export function align(docA: GraphDoc, ia: GraphIndex, docB: GraphDoc, ib: GraphI
   for (const p of pairs) counts[p.status]++
 
   const configDiff: Change[] = []
-  for (const k of CONFIG_KEYS) {
-    const a = fmt(docA.config[k]), b = fmt(docB.config[k])
+  const [cfgA, cfgB] = [settings(docA), settings(docB)]
+  for (const k of configKeys(docA, docB)) {
+    const a = fmt(cfgA[k]), b = fmt(cfgB[k])
     if (a !== b && (a != null || b != null)) configDiff.push({ field: k, a, b })
   }
   return { pairs, byA, byB, counts, configDiff }

@@ -80,6 +80,12 @@ class Graph:
     # describes ("Q4_K_M") and `variants` every label the repo offers
     variant: str | None = None
     variants: list[str] = field(default_factory=list)
+    # image, video and sound generators: what each part is for, in the order
+    # they run — {name, cls, role, makes, config}. `name` is the module id, ""
+    # when the whole document is one such part. Roles: "reads" (the prompt),
+    # "connects", "draws" (removes noise, step by step), "decodes" (into
+    # pixels), "sounds" (into a waveform), "other". Empty for everything else.
+    parts: list[dict[str, Any]] = field(default_factory=list)
 
     def to_json_dict(self) -> dict[str, Any]:
         return asdict(self)

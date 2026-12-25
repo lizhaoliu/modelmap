@@ -49,6 +49,16 @@ export interface State {
  *  inside a block?" — which used to sit two clicks deep behind a ×N badge. */
 export function defaultExpanded(index: GraphIndex, doc: GraphDoc, openBlock = false): Set<string> {
   const out = new Set<string>()
+  if (doc.parts?.length) {
+    // a generator: every part on one line, and the one that draws opened. Its
+    // text encoder is a language model of its own, a click away
+    out.add('')
+    const draws = doc.parts.find((p) => p.role === 'draws')
+    if (draws?.name) out.add(draws.name)
+    const block = openBlock ? blockToOpen(index, out) : null
+    if (block) for (const id of [block.stack, block.representative]) out.add(id)
+    return out
+  }
   const isVLM = doc.config.vision_config != null
   for (const [id, kids] of index.children.entries()) {
     if (id === null || !kids.length) continue

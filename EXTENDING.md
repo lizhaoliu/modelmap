@@ -80,13 +80,33 @@ TypeScript twin in `web/src/analytics/cost.ts`); a new ggml type needs an entry 
 both tables. Config mapping reuses transformers' own `GGUF_CONFIG_MAPPING`; architectures it lacks fall back
 to the weights view built straight from the tensor table.
 
-## 5. Analytics twins
+## 5. Another library
+
+Which library defines a model matters in one place, `assemble.build_part`: a config with a `model_type` is built by
+transformers, one with a `_class_name` by diffusers. To add a third library:
+
+1. `assemble.py` — recognise its config in `build_part` (and in `candidates`, for loose files) and return the module on
+   the meta device with its config. Build only classes the installed library defines, never code from a repo.
+2. `trace.run_trace` — yield the ways to run it, most likely first. The first that finishes is kept; if none does, the
+   steps of the longest attempt are, and the map says *structural*.
+3. `annotate._roots` — where its source lives on GitHub, for the "defined at" links.
+
+Arrows, collapse, dtypes, costs, compare, export and the UI work on modules and need nothing.
+
+**A new diffusers model** usually needs nothing at all: upgrade the package. If its forward wants an argument nobody has
+asked for before, the notes say ``no dummy value for the argument `x` `` — add it to `known` in
+`diffusion._arguments`, by name, with the shape its config implies.
+
+A generator's document carries `parts` (`{name, cls, role, makes, config}`, see `schema.py`). The words for each role are
+in `web/src/analytics/parts.ts`.
+
+## 6. Analytics twins
 
 Cost, planner and compare logic exist twice on purpose — Python (`analytics.py`, `compare.py`) for the
 CLI / REST / MCP, TypeScript (`web/src/analytics/`, `web/src/compare/`) for the live UI. `tests/test_analytics.py`
 and `web/tests/*.test.ts` pin the same fixture numbers; change both or the tests tell you.
 
-## 6. Kinds, colors, captions
+## 7. Kinds, colors, captions
 
 Node `kind` (embedding / attention / mlp / moe / norm / linear / conv / head /
 container / module) is assigned in `extract._classify` from class and leaf

@@ -42,6 +42,16 @@ export interface TraceStep {
   outputs: number[][]
 }
 
+/** One part of an image, video or sound generator (schema.py `Graph.parts`). */
+export interface Part {
+  /** module id of the part; "" when the document is this part alone */
+  name: string
+  cls: string
+  role: 'reads' | 'connects' | 'draws' | 'decodes' | 'sounds' | 'other'
+  makes: 'image' | 'video' | 'sound'
+  config: Record<string, unknown>
+}
+
 export interface GraphDoc {
   schema_version: number
   model_id: string
@@ -60,6 +70,8 @@ export interface GraphDoc {
   /** GGUF: the quant label this document describes, and every label the repo offers */
   variant?: string | null
   variants?: string[]
+  /** the parts of a generator, in the order they run; empty for other models */
+  parts?: Part[]
 }
 
 /** Precomputed lookups for one loaded document. */
@@ -82,6 +94,8 @@ export interface GraphIndex {
  *  transposed weights (gpt2 Conv1D) and exotic layouts. A value claimed by
  *  two different labels is left unlabeled: wrong beats unlabeled, never. */
 export function buildDimLabels(doc: GraphDoc): Map<number, string> {
+  // a generator's parts have widths of their own; one config cannot name them all
+  if (doc.parts?.length) return new Map()
   // multimodal configs nest the language model under text_config (twin of analytics.text_config)
   const c = { ...(doc.config as Record<string, unknown>) }
   const tc = c.text_config

@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { isMac, quantizedFit, shortName } from '../analytics/answer'
-import { fmtBytes, fmtInt, fmtMacs, LENSES, type Lens } from '../analytics/cost'
+import { fmtBytes, fmtInt, fmtMacs, LENSES, lensesFor, type Lens } from '../analytics/cost'
 import { DTYPE_OPTIONS, useCostStore, WEIGHT_OPTIONS } from '../analytics/costStore'
+import { drawn } from '../analytics/parts'
 import { deviceName, modelContext, planServing, type Plan, type PlanRequest } from '../analytics/plan'
 import { usePlanStore } from '../analytics/planStore'
 import { fmtParams } from '../fmt'
@@ -29,6 +30,8 @@ export function MapSettings({ embed }: { embed?: boolean }) {
   const setA = useCostStore((s) => s.setAssumptions)
   const setLens = useCostStore((s) => s.setLens)
   const [more, setMore] = useState(false)
+  const doc = useStore((s) => s.doc)
+  const gen = doc != null && drawn(doc)
   const running = lens === 'vram'
   const stops = running ? T_SERVE : T_ANY
   const tIdx = Math.max(0, stops.findIndex((t) => t >= a.T))
@@ -39,11 +42,11 @@ export function MapSettings({ embed }: { embed?: boolean }) {
         {!embed && (
           <label>color by
             <select value={lens} onChange={(e) => setLens(e.target.value as Lens)} aria-label="color the map by">
-              {LENSES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+              {lensesFor(doc).map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
             </select>
           </label>
         )}
-        {lens !== 'params' && (
+        {lens !== 'params' && !gen && (
           <>
             <label className="mm-vram-ctx">context <b>{fmtInt(a.T)}</b>
               <input type="range" min={0} max={stops.length - 1} step={1} value={tIdx}
@@ -74,7 +77,7 @@ export function MapSettings({ embed }: { embed?: boolean }) {
         {!embed && <button className="mm-vram-close" onClick={() => setLens('none')} aria-label="Close settings" title="Close, and color the map by kind again">×</button>}
       </div>
       {running ? <Verdict more={more} setMore={setMore} /> : <Readout />}
-      {running && more && <Planner onClose={() => setMore(false)} />}
+      {running && more && !gen && <Planner onClose={() => setMore(false)} />}
     </div>
   )
 }
@@ -118,7 +121,7 @@ function Verdict({ more, setMore }: { more: boolean; setMore: (v: boolean) => vo
     const one = planServing(doc, index, base)
     // the smallest tensor-parallel group this GPU needs (same ladder as the planner's tp menu)
     let needs: { tp: number; plan: Plan } | null = one.fits ? { tp: 1, plan: one } : null
-    if (!needs && !mac) {
+    if (!needs && !mac && !drawn(doc)) {
       for (const tp of [2, 4, 8, 16]) {
         const p = planServing(doc, index, { ...base, gpus: tp, tp })
         if (p.fits) { needs = { tp, plan: p }; break }
@@ -135,7 +138,8 @@ function Verdict({ more, setMore }: { more: boolean; setMore: (v: boolean) => vo
   const pct = (b: number) => (cap > 0 ? Math.min(100, (b / cap) * 100) : 0)
   const gpuShort = shortName(device)
   const kvWins = st.kvBytesPerGpu > st.weightBytesPerGpu
-  const limit = modelContext(doc)
+  const gen = drawn(doc)
+  const limit = gen ? null : modelContext(doc)
 
   return (
     <div className="mm-vram-verdict">
@@ -148,8 +152,8 @@ function Verdict({ more, setMore }: { more: boolean; setMore: (v: boolean) => vo
       )}
       <span className="mm-vram-legend">
         <i className="w" /> weights {fmtBytes(st.weightBytesPerGpu)}
-        <i className="k" /> KV {fmtBytes(st.kvBytesPerGpu)}{kvWins && <em> — the cache outweighs the model</em>}
-        <i className="a" /> act {fmtBytes(st.actBytesPerGpu)}
+        {!gen && <><i className="k" /> KV {fmtBytes(st.kvBytesPerGpu)}{kvWins && <em> — the cache outweighs the model</em>}
+        <i className="a" /> act {fmtBytes(st.actBytesPerGpu)}</>}
         <span className="mm-dim"> = {fmtBytes(total)}{chosen ? ` of ${fmtBytes(cap)}` : ''}</span>
       </span>
       {!chosen && <span className="mm-vram-fit is-multi">takes about {Math.ceil(total / (1 - s.headroom) / 2 ** 30)} GB</span>}
@@ -159,7 +163,7 @@ function Verdict({ more, setMore }: { more: boolean; setMore: (v: boolean) => vo
             ? fit.needs.tp === 1
               ? <>fits on {mac ? '' : '1× '}{gpuShort}{fit.one.maxContextTokens ? <span className="mm-dim"> · up to {fmtInt(fit.one.maxContextTokens)} tokens{fit.one.maxContextTokens < fit.one.memoryContextTokens ? ', the model’s limit' : ''}</span> : null}</>
               : <>needs {fit.needs.tp}× {gpuShort} <span className="mm-dim">(tensor-parallel)</span></>
-            : <>does not fit on {mac ? '' : '16× '}{gpuShort}</>}
+            : <>does not fit on {mac || gen ? '' : '16× '}{gpuShort}{gen && !mac ? ' all at once' : ''}</>}
         </span>
       )}
       {chosen && fit.smaller && (
@@ -168,9 +172,11 @@ function Verdict({ more, setMore }: { more: boolean; setMore: (v: boolean) => vo
         </button>
       )}
       {limit != null && a.T > limit && <span className="mm-vram-past">longer than the {fmtInt(limit)} tokens this model was made for</span>}
-      <button className={`mm-btn mm-vram-more ${more ? 'is-on' : ''}`} onClick={() => setMore(!more)} aria-expanded={more}>
-        GPUs &amp; fine-tuning {more ? '▴' : '▾'}
-      </button>
+      {!gen && (
+        <button className={`mm-btn mm-vram-more ${more ? 'is-on' : ''}`} onClick={() => setMore(!more)} aria-expanded={more}>
+          GPUs &amp; fine-tuning {more ? '▴' : '▾'}
+        </button>
+      )}
     </div>
   )
 }

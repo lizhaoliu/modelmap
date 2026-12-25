@@ -5,7 +5,7 @@ every projection, animated so you can watch a token flow from embedding to logit
 the answer to the question you re-ask every week: **will it fit on my GPU?**
 
 **No weights are ever downloaded.** modelmap fetches `config.json` (~2 KB), instantiates
-the model on PyTorch's meta device, runs a hooked fake forward pass to capture real
+the model with the library that defines it (`transformers` or `diffusers`) on PyTorch's meta device, runs a hooked fake forward pass to capture real
 execution order and tensor shapes, and serves the result as a compact hierarchical graph.
 An 8B or 671B model costs the same few seconds; the graph ships as ~10 KB gzipped.
 
@@ -59,6 +59,10 @@ repository; for the MCP server write `--from "modelmap[mcp]@git+https://github.c
   the map with analytic MACs, activation and KV-cache bytes and active-params-per-token for MoE, all
   re-derived live from a what-if bar (sequence length, batch, dtype). Breadcrumb trail, semantic colors, light/dark, shareable
   URLs that reproduce the exact view, keyboard-first (`?` lists shortcuts).
+- **Image and video generators** — a `diffusers` pipeline opens as one connected map: text encoders → transformer or
+  U-Net → decoder, whichever library each part comes from. Single files and GGUFs of one part (FLUX, Qwen-Image, Wan)
+  are matched to a config by their tensors. The panel says how a picture comes out of noise, and whether the model fits
+  your card at once or one part at a time.
 - **Flow mode** — the animation is the default impression: the landing page opens on a running mini-replay,
   a first visit to any model starts its own replay (once; never under reduced motion), edges drift while it runs,
   edge thickness encodes the tensor flowing through, and the map stays in view above the captions (pan to take over). It replays the traced forward pass: an amber pulse travels
@@ -180,6 +184,7 @@ repository; for the MCP server write `--from "modelmap[mcp]@git+https://github.c
 - [x] M21 — two answers first: how it works and can I run it, in words, at the top of the panel
 - [x] M22 — plain modules, one door: every part says what it does; lenses, planner and assumptions behind one button
 - [x] M23 — a replay you can follow: time goes to what the model does, in the panel's words, with the map in sight
+- [x] M24 — whoever can build it: image and video generators as one map across `transformers` and `diffusers`, arrows that show what fed what
 - [x] Deployed on Google Cloud Run (free tier) at https://modelmap.cc; see DEPLOY.md
 
 ## Development

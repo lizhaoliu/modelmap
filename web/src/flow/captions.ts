@@ -1,12 +1,14 @@
 import type { GNode, GraphDoc, GraphIndex } from '../types'
 import type { Beat } from './beats'
 import { describe } from '../analytics/describe'
+import { drawn } from '../analytics/parts'
 
 /** Parts the pulse runs through without a stop: they keep the numbers in
  *  order, they are not where the model does its work. Paused on one, the
  *  replay still says what it is. */
 export function isPassing(node: GNode, doc: GraphDoc, index: GraphIndex): boolean {
   return (
+    (drawn(doc) && !node.params && /Rope|PosEmbed|Timesteps/.test(node.cls)) ||
     node.kind === 'norm' || /rotary|dropout|identity|activation/i.test(node.cls) || /^rotary/.test(node.id.split('.').pop() ?? '') ||
     sentence(node, doc, index) == null
   )

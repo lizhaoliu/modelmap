@@ -33,11 +33,11 @@ import transformers
 from huggingface_hub import HfApi, get_safetensors_metadata
 from transformers import AutoConfig, AutoModel
 
-from modelmap import analytics, collapse, gguf, trace, weights_view
+from modelmap import analytics, assemble, collapse, edges, gguf, trace, weights_view
 from modelmap.annotate import annotate, load_plugins
 from modelmap.hubio import is_auth_error, is_rate_limited, with_retries
 from modelmap.ids import LOCAL_PREFIX, LocalPathError, Source, parse_model_id  # noqa: F401
-from modelmap.schema import SCHEMA_VERSION, Edge, Graph, Node
+from modelmap.schema import SCHEMA_VERSION, Graph, Node
 
 log = logging.getLogger(__name__)
 
@@ -136,9 +136,16 @@ def extract_graph(
                 if "not found" in str(le).lower() or is_auth_error(le) or "429" in str(le):
                     raise le
                 raise e
+        if assemble.INDEX in files:
+            graph = _extract_pipeline(src, revision, token, files, seq_len, notes)
+            if graph is not None:
+                return graph
         variants = gguf.variants_of(files)
         if variants:
             return _extract_gguf(src, revision, token, files, variants, seq_len, notes)
+        graph = _extract_described(src, revision, token, files, seq_len, notes)
+        if graph is not None:
+            return graph
         notes.append(_degrade_note(e))
         return _weights_only(src, revision, token, notes, _weights_format(files))
     fmt = _weights_format(files) if files is not None else None
@@ -160,27 +167,151 @@ def extract_graph(
     return graph
 
 
-def _graph_from_model(src: Source, revision: str, model, config, seq_len: int, notes: list[str]) -> Graph:
+# ------------------------------------------------- anything diffusers defines
+
+
+def _extract_pipeline(src: Source, revision: str, token: str | None, files: list[str], seq_len: int, notes: list[str]) -> Graph | None:
+    """A repo with a model_index.json: text encoder, denoiser and decoder on
+    one map, whichever library each comes from."""
+    index = assemble.read_json(src, assemble.INDEX, revision, token)
+    if index is None:
+        return None
+    a = assemble.pipeline(src, index, revision, token)
+    for name, why in a.missing.items():
+        notes.append(f"{name} is not on the map, nor in its totals: {why}")
+    if not a.parts:
+        return None
+    graph = _graph_from_model(
+        src, revision, assemble.as_module(a),
+        assemble.RawConfig({"pipeline": a.cls}, a.cls), seq_len, notes, ran=assemble.run(a, seq_len),
+    )
+    graph.parts = [assemble.described(p.name, p.model, p.config, a.makes) for p in a.parts]
+    graph.weights_format = _weights_format(files)
+    for p in a.parts:
+        declared = getattr(p.config, "dtype", None)
+        if declared is not None:
+            for n in graph.nodes:
+                if n.weight_shapes and n.id.startswith(p.name + "."):
+                    n.dtype = str(declared).removeprefix("torch.")
+        try:
+            tensors = weights_view.tensors_of(src, weights_view.main_files(files, p.name), revision, token)
+        except Exception as e:
+            if is_rate_limited(e):
+                raise
+            notes.append(f"{p.name}: no safetensors metadata: {type(e).__name__}")
+            continue
+        if tensors:
+            _match_dtypes(tensors, p.config, graph.nodes, notes, part=p.name)
+    return graph
+
+
+def _descriptions(src: Source, base: str | None, files: list[str], revision: str, token: str | None) -> list[tuple]:
+    """The diffusers configs that may describe a file of this repo: its own,
+    and those of the repo its model card says it was made from."""
+    return list(assemble.candidates(src, Source(base, base) if base else None, files, revision, token))
+
+
+def _described(descriptions: list[tuple], tensors: list[weights_view.TensorTriple], notes: list[str]):
+    """(model, config) from the description that agrees with the file
+    (assemble.agreement); None when none does."""
+    refused: list[str] = []
+    close = None  # right size, other names: kept unless a later one is exact
+    for where, raw, cls, library in descriptions:
+        try:
+            model, config = assemble.build_part(raw, cls, library)
+        except ValueError as e:
+            refused.append(f"{where}: {e}")
+            continue
+        problem, evidence, exact = assemble.agreement(model, tensors)
+        if problem is None:
+            found = model, config, f"architecture from {where}, a {cls}; checked against the file: {evidence}"
+            close = found if exact else close or found
+            if exact:
+                break
+            continue
+        refused.append(f"{where}: {problem}")
+    if close:
+        notes.append(close[2])
+        return close[0], close[1]
+    if refused:
+        notes.append("no description found matches the file (" + "; ".join(refused[:3]) + ")")
+    return None
+
+
+def _extract_described(src: Source, revision: str, token: str | None, files: list[str], seq_len: int, notes: list[str]) -> Graph | None:
+    """A repo of loose safetensors, or one with a diffusers config.json: find
+    the file that is a whole model and what describes it."""
+    if not any(f.endswith(".safetensors") for f in files):
+        return None
+    # what might describe it first: most repos that end up here have nothing,
+    # and every file header is one more request to the Hub
+    descriptions = _descriptions(src, None if src.local else _made_from(src, revision, token), files, revision, token)
+    if not descriptions:
+        return None
+    sets = weights_view.file_sets(src, files, revision, token)
+    said: list[str] = []
+    for group in sets[:4]:  # biggest first: adapters and small extras come last
+        try:
+            tensors = weights_view.tensors_of(src, group, revision, token)
+        except Exception as e:
+            if is_auth_error(e) or is_rate_limited(e):
+                raise
+            continue
+        said = []
+        built = _described(descriptions, tensors, said)
+        if built is None:
+            continue
+        model, config = built
+        graph = _graph_from_model(src, revision, model, config, seq_len, notes)
+        graph.weights_format = "safetensors"
+        notes.extend(said)
+        if len(sets) > 1:
+            notes.append(f"the repo holds {len(sets)} sets of weights; this map describes {group[0]}")
+        _match_dtypes([(assemble._plain(t), s, d) for t, s, d in tensors], config, graph.nodes, notes)
+        _usual_dtype(graph.nodes, tensors, notes)
+        return graph
+    notes.extend(said)
+    return None
+
+
+def _graph_from_model(
+    src: Source, revision: str, model, config, seq_len: int, notes: list[str], ran: trace.Traced | None = None,
+) -> Graph:
     nodes = _build_nodes(model)
-    steps, fidelity, trace_notes = trace.run_trace(model, config, seq_len=seq_len)
-    notes.extend(trace_notes)
+    ran = ran or trace.run_trace(model, config, seq_len=seq_len)
+    notes.extend(ran.notes)
     nodes, repeats = collapse.collapse_repeats(nodes)
-    edges = _build_edges(nodes, steps)
     archs = getattr(config, "architectures", None) or []
     return Graph(
         schema_version=SCHEMA_VERSION,
         model_id=src.model_id,
         revision=revision,
-        fidelity=fidelity,
+        fidelity=ran.fidelity,
         architecture=archs[0] if archs else type(model).__name__,
         params_total=sum(p.numel() for p in model.parameters()),
         config={k: v for k, v in config.to_dict().items() if not k.startswith("_")},
         nodes=nodes,
         repeats=repeats,
-        edges=edges,
-        trace=steps,
+        edges=edges.build(nodes, repeats, ran.steps, ran.links, ran.fidelity == "full", ran.wired),
+        trace=ran.steps,
         notes=notes,
+        parts=[assemble.described("", model, config)] if type(model).__module__.startswith("diffusers.") else [],
     )
+
+
+def _usual_dtype(nodes: list[Node], tensors: list[weights_view.TensorTriple], notes: list[str]) -> None:
+    """A file in another tool's naming still says what most of it is stored
+    in, matrices and vectors apart. Only fills in what no name could."""
+    bare = [n for n in nodes if n.weight_shapes and not n.dtype]
+    held: dict[bool, Counter] = {True: Counter(), False: Counter()}
+    for _, shape, dtype in tensors:
+        held[len(shape) >= 2][dtype] += assemble._numel(shape)
+    for n in bare:
+        kind = held[any(len(s) >= 2 for s in (n.weight_shapes or {}).values())] or held[True] or held[False]
+        if kind:
+            n.dtype = kind.most_common(1)[0][0]
+    if len(bare) > 3:
+        notes.append(f"the file names its tensors another way: {len(bare)} module types show the precision most of it is stored in")
 
 
 def _mixed_layers(headers) -> bool:
@@ -283,7 +414,7 @@ def _extract_gguf(
         # transformers' GGUF table knows a dozen architectures; the model this
         # file was quantized from usually has a config.json that says it all
         # (a later shard picked by name is a piece of a model: nothing to look up)
-        built = None if src.local or gguf.is_tail(head) else _gguf_from_base(src, revision, token, headers, notes)
+        built = None if gguf.is_tail(head) else _gguf_from_base(src, revision, token, headers, files, notes)
         if built is None:
             notes.append(f"{e} — weights view from the GGUF tensor table")
             return weights_view.weights_graph(
@@ -297,7 +428,11 @@ def _extract_gguf(
     for n in graph.nodes:
         if n.weight_shapes:
             n.dtype = str(declared).removeprefix("torch.") if declared else None
-    gguf.apply_gguf_dtypes(graph.nodes, headers, notes)
+    if graph.parts:
+        _match_dtypes([(assemble._plain(t), s, d) for t, s, d in gguf.gguf_nodes(headers)], config, graph.nodes, notes)
+        _usual_dtype(graph.nodes, gguf.gguf_nodes(headers), notes)
+    else:
+        gguf.apply_gguf_dtypes(graph.nodes, headers, notes)
     total = sum(t.numel * analytics.bytes_of(t.dtype, 2) for h in headers for t in h.tensors)
     notes.append(
         f"{label}: ≈{analytics.fmt_bytes(total)} of tensors in the file"
@@ -314,14 +449,19 @@ def _extract_gguf(
 def _quantized_base(src: Source, revision: str, token: str | None) -> str | None:
     """The repo this one's model card says it is a quantization of (the Hub
     turns `base_model:` + a quantized relation into this tag)."""
+    return _made_from(src, revision, token, ("quantized",))
+
+
+def _made_from(src: Source, revision: str, token: str | None, how: tuple[str, ...] = ("quantized", "finetune", "merge")) -> str | None:
     info = with_retries(lambda: HfApi(token=token).model_info(src.repo, revision=revision))
-    for tag in info.tags or []:
-        if tag.startswith("base_model:quantized:"):
-            return tag.split(":", 2)[2]
+    for relation in how:  # an adapter is not the model it is for
+        for tag in info.tags or []:
+            if tag.startswith(f"base_model:{relation}:"):
+                return tag.split(":", 2)[2]
     return None
 
 
-def _gguf_from_base(src: Source, revision: str, token: str | None, headers, notes: list[str]):
+def _gguf_from_base(src: Source, revision: str, token: str | None, headers, files: list[str], notes: list[str]):
     """(model, config) built from the config.json of the model this GGUF
     repo says it quantizes — or None, with the reason in `notes`.
 
@@ -333,16 +473,19 @@ def _gguf_from_base(src: Source, revision: str, token: str | None, headers, note
     head = headers[0]
     base = None
     try:
-        base = _quantized_base(src, revision, token)
+        base = None if src.local else _quantized_base(src, revision, token)
         if not base:
-            return None
-        full = with_retries(lambda: AutoConfig.from_pretrained(base, token=token))
+            return _described(_descriptions(src, None, files, revision, token), gguf.gguf_nodes(headers), notes)
+        full = with_retries(lambda: AutoConfig.from_pretrained(base, token=token, trust_remote_code=False))
     except Exception as e:
         # throttled: answer 503 and try again, rather than cache a fallback
         # view for a day because of one bad minute
         if is_rate_limited(e):
             raise
         if base:
+            built = _described(_descriptions(src, base, files, revision, token), gguf.gguf_nodes(headers), notes)
+            if built is not None:
+                return built
             notes.append(
                 f"the model card names {base} as the model quantized here, but its config could not be used "
                 f"({_degrade_note(e).split(' — ')[0]})"
@@ -558,52 +701,6 @@ def _classify(name: str, module: nn.Module) -> str:
     return "container" if has_children else "module"
 
 
-_AUX = re.compile(r"(rotary|rope|pos_emb|position_embed|positional)", re.I)
-
-
-def _is_aux(n: Node) -> bool:
-    """A parameter-free side computation (rotary / positional phases) whose
-    output feeds other modules but which the residual stream never passes
-    through — drawn as a dashed input to its consumer, not a chain link."""
-    leaf = n.id.rsplit(".", 1)[-1]
-    return n.params == 0 and n.kind in ("module", "container") and bool(_AUX.search(n.cls + " " + leaf))
-
-
-def _build_edges(nodes: list[Node], steps: list) -> list[Edge]:
-    """Sibling chains in *execution* order (from the trace), with side
-    computations attached as aux edges. Registration order is only the
-    fallback for modules the trace never saw (or weights views)."""
-    # first execution step of every module, propagated to its ancestors
-    first: dict[str, int] = {}
-    for st in steps:
-        parts = st.node.split(".")
-        for i in range(1, len(parts) + 1):
-            a = ".".join(parts[:i])
-            if a not in first:
-                first[a] = st.step
-
-    kids: dict[str, list[Node]] = defaultdict(list)
-    for n in nodes:
-        if n.parent is not None:
-            kids[n.parent].append(n)
-    edges: list[Edge] = []
-    inf = float("inf")
-    for ks in kids.values():
-        ks.sort(key=lambda n: (first.get(n.id, inf), n.order))
-        main = [n for n in ks if not _is_aux(n)]
-        aux = [n for n in ks if _is_aux(n)]
-        edges.extend(Edge(src=a.id, dst=b.id) for a, b in zip(main, main[1:]))
-        for x in aux:
-            # consumer: the first main sibling that runs after the side computation
-            fx = first.get(x.id, inf)
-            consumer = next((m for m in main if first.get(m.id, inf) > fx), None)
-            if consumer is None and main:
-                consumer = main[-1] if fx == inf else main[0]
-            if consumer is not None:
-                edges.append(Edge(src=x.id, dst=consumer.id, kind="aux"))
-    return edges
-
-
 _PACKED = ("qweight", "weight_packed", "qzeros", "weight.absmax")  # AWQ/GPTQ, compressed-tensors, bnb
 
 
@@ -672,6 +769,21 @@ def _apply_dtypes(src: Source, revision, token, config, nodes, notes) -> bool:
         else:
             notes.append(f"no safetensors metadata: {type(e).__name__}")
         return False
+    _match_dtypes(tensors, config, nodes, notes)
+    return bool(tensors)
+
+
+_NEW_NAME = {"query": "to_q", "key": "to_k", "value": "to_v", "proj_attn": "to_out.0"}
+_OLD_ATTENTION = re.compile(r"(?<=\.attentions\.\d\.)(query|key|value|proj_attn)\.")
+
+
+def _match_dtypes(
+    tensors: list[weights_view.TensorTriple], config, nodes: list[Node], notes: list[str], part: str = "",
+) -> None:
+    """Give every module the dtype its checkpoint tensors are stored in. `part`
+    names the component of a pipeline these tensors are for."""
+    here = f"{part}." if part else ""
+    nodes = [n for n in nodes if n.id == part or n.id.startswith(here)]
     qlabel = _quant_label(config)
     # checkpoints in a vendor layout (DeepSeek's "layers.N.ffn.experts.3.w1")
     # are renamed on load by transformers' conversion mapping; apply the same
@@ -679,6 +791,8 @@ def _apply_dtypes(src: Source, revision, token, config, nodes, notes) -> bool:
     renames = _checkpoint_renames(getattr(config, "model_type", None))
     if renames:
         tensors = [(_apply_renames(t, renames), shape, dtype) for t, shape, dtype in tensors]
+    if part:  # diffusers reads the attention names of its first years too
+        tensors = [(_OLD_ATTENTION.sub(lambda m: _NEW_NAME[m.group(1)] + ".", t), shape, dtype) for t, shape, dtype in tensors]
     # a separate dtype for routed experts (DeepSeek-V4: fp4 experts, fp8 elsewhere)
     expert_label = getattr(config, "expert_dtype", None)
     expert_label = str(expert_label).lower() if isinstance(expert_label, str) else None
@@ -693,7 +807,7 @@ def _apply_dtypes(src: Source, revision, token, config, nodes, notes) -> bool:
         numel = 1
         for d in shape:
             numel *= d
-        per_module[mod or tname][leaf] = (dtype, numel)
+        per_module[mod if mod or part else tname][leaf] = (dtype, numel)
     dtype_by_module: dict[str, str] = {}
     quantized = 0
     for mod, leaves in per_module.items():
@@ -714,18 +828,21 @@ def _apply_dtypes(src: Source, revision, token, config, nodes, notes) -> bool:
     # module "transformer.h.0.attn…"), and per-expert tensors
     # ("…experts.7.gate_proj") belong to a fused experts module — resolve each
     # checkpoint module to the nearest node that owns weights, then vote
-    by_id = {n.id: n for n in nodes}
-    owners = {n.id for n in nodes if n.weight_shapes}
-    prefixes = {n.id.split(".", 1)[-1]: n.id for n in nodes if n.id}  # stripped → full
+    by_id = {n.id[len(here):] if n.id != part or not part else "": n for n in nodes}
+    owners = {i for i, n in by_id.items() if n.weight_shapes}
+    prefixes = {i.split(".", 1)[-1]: i for i in by_id if i}  # stripped → full
 
     def resolve(mod: str) -> str | None:
-        for cand in (mod, prefixes.get(mod)):
+        # … or carry one the module tree lacks ("model.layers.0" for a headless "layers.0")
+        for cand in (mod, prefixes.get(mod), mod.partition(".")[2] or None):
             cur = cand
             while cur is not None:
                 if cur in owners:
                     return cur
                 cur = cur.rsplit(".", 1)[0] if "." in cur else None
-        return None
+        # … or name one step more on the way there ("vision_tower.vision_model.encoder")
+        steps = mod.split(".")
+        return next((c for i in range(1, len(steps) - 1) if (c := ".".join(steps[:i] + steps[i + 1:])) in owners), None)
 
     if not any(n.kind == "head" for n in nodes) and any(m.rsplit(".", 1)[-1] == "lm_head" for m in per_module):
         notes.append("the checkpoint holds an output layer (lm_head) that this map does not show")
@@ -752,7 +869,6 @@ def _apply_dtypes(src: Source, revision, token, config, nodes, notes) -> bool:
                 f"quantization_config says {method or qlabel}, but the checkpoint's tensor names did not match "
                 "the module tree — weights are shown at the config's declared dtype"
             )
-    return bool(tensors)
 
 
 def _checkpoint_renames(model_type: str | None) -> list[tuple[re.Pattern, str]]:

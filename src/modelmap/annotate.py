@@ -9,9 +9,11 @@ GitHub link for transformers / torch classes). Register your own with
 
 from __future__ import annotations
 
+import functools
 import inspect
 import os
 import re
+import sys
 from typing import Any, Callable
 
 from torch import nn
@@ -94,8 +96,9 @@ _ROOTS: list[tuple[str, str, str]] = []  # (abs package dir, github repo, ref)
 
 
 def _roots() -> list[tuple[str, str, str]]:
-    if _ROOTS:
+    if _ROOTS and ("diffusers" not in sys.modules or any(r[1].endswith("/diffusers") for r in _ROOTS)):
         return _ROOTS
+    _ROOTS.clear()
     try:
         import transformers
 
@@ -103,6 +106,9 @@ def _roots() -> list[tuple[str, str, str]]:
                        f"v{transformers.__version__}"))
     except Exception:
         pass
+    diffusers = sys.modules.get("diffusers")  # loaded only for the models that need it
+    if diffusers is not None:
+        _ROOTS.append((os.path.dirname(diffusers.__file__), "huggingface/diffusers", f"v{diffusers.__version__}"))
     try:
         import torch
 
@@ -115,7 +121,13 @@ def _roots() -> list[tuple[str, str, str]]:
 
 @register_annotator
 def _source(name: str, module: nn.Module) -> dict[str, Any] | None:
-    cls = type(module)
+    return _source_of(type(module), len(_roots()))
+
+
+@functools.lru_cache(maxsize=4096)
+def _source_of(cls: type, _known_roots: int) -> dict[str, Any] | None:
+    """Finding a class in its file means parsing that file: once per class, not
+    once per module (a U-Net has 2,700 modules of 60 classes)."""
     try:
         file = inspect.getsourcefile(cls)
         line = inspect.getsourcelines(cls)[1]
@@ -126,7 +138,8 @@ def _source(name: str, module: nn.Module) -> dict[str, Any] | None:
     for root, repo, ref in _roots():
         if file.startswith(root):
             rel = os.path.relpath(file, root).replace(os.sep, "/")
-            sub = "src/transformers/" if repo.endswith("transformers") else "torch/"
+            package = os.path.basename(root)
+            sub = "torch/" if package == "torch" else f"src/{package}/"
             return {
                 "_src": f"{os.path.basename(root)}/{rel}:{line}",
                 "_src_url": f"https://github.com/{repo}/blob/{ref}/{sub}{rel}#L{line}",

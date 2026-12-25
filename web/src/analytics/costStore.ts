@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { GraphDoc, GraphIndex } from '../types'
 import {
-  computeCosts, DEFAULT_ASSUMPTIONS, type Assumptions, type CostReport, type Lens,
+  computeCosts, DEFAULT_ASSUMPTIONS, lensesFor, type Assumptions, type CostReport, type Lens,
 } from './cost'
 
 const DTYPES: Record<string, number> = { bf16: 2, f16: 2, f32: 4, f8: 1, int8: 1, int4: 0.5 }
@@ -75,6 +75,8 @@ export const useCostStore = create<CostState>((set, get) => ({
   recompute: (doc, index) => {
     lastDoc = doc
     lastIndex = index
+    // a link made for another kind of model may ask for colors this one has not
+    if (doc && !['none', ...lensesFor(doc).map((l) => l.id)].includes(get().lens)) get().setLens('none')
     set({ report: doc && index ? computeCosts(doc, index, get().assumptions) : null })
   },
 }))

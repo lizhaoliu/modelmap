@@ -5,7 +5,9 @@
  */
 import { fmtParams } from '../fmt'
 import type { GNode, GraphDoc, GraphIndex } from '../types'
-import { LINEAR_ATTN, textConfig, VISION, type CostReport } from './cost'
+import { computeCosts, LINEAR_ATTN, textConfig, VISION, type CostReport } from './cost'
+import { drawn, explainParts } from './parts'
+import { describe } from './describe'
 import { HARDWARE, modelContext, planServing, type Plan } from './plan'
 import { estimateThroughput, GPU_SPECS } from './train'
 
@@ -23,6 +25,9 @@ const encDec = (doc: GraphDoc) => doc.config.is_encoder_decoder === true || text
 export const generates = (doc: GraphDoc) =>
   !encDec(doc) && /ForCausalLM|LMHeadModel|ForConditionalGeneration|ForImageTextToText|ForMultimodalLM/.test(doc.architecture ?? '')
 
+/** a list of layers by its name ("layers", "h", "transformer_blocks"); a U-Net's up_ and down_blocks are stages, not layers */
+export const STACK = /(^|\.)(layers|h|blocks?|layer|(?!up_|down_|mid_)\w+_blocks|\w+_refiner)$/
+
 /** What the text layers are made of: how many hold experts, and how many keep
  *  a running state in place of attention over every past token. */
 function layerMix(doc: GraphDoc, index: GraphIndex): { layers: number; moe: number; linear: number } {
@@ -31,7 +36,7 @@ function layerMix(doc: GraphDoc, index: GraphIndex): { layers: number; moe: numb
     test(n) || (index.children.get(n.id) ?? []).some((k) => has(k, test))
   for (const parent of new Set(doc.repeats.map((r) => r.parent))) {
     // a stack inside a layer (a list of experts) is not a stack of layers
-    if (VISION.test(parent) || !/(^|\.)(layers|h|blocks?|layer)$/.test(parent)) continue
+    if (VISION.test(parent) || !STACK.test(parent)) continue
     for (const layer of index.children.get(parent) ?? []) {
       const n = index.repeatByRep.get(layer.id)?.count ?? 1
       mix.layers += n
@@ -42,11 +47,33 @@ function layerMix(doc: GraphDoc, index: GraphIndex): { layers: number; moe: numb
   return mix
 }
 
+/** How many layers the part that draws has, and the one most of them look like. */
+function drawingLayers(doc: GraphDoc, index: GraphIndex): { layers: number; design: GNode | null } {
+  const main = doc.parts?.find((p) => p.role === 'draws')
+  let layers = 0
+  let design: GNode | null = null
+  let most = 0
+  for (const parent of new Set(doc.repeats.map((r) => r.parent))) {
+    if (!main || index.byId.get(parent)?.parent !== main.name || !STACK.test(parent)) continue
+    for (const layer of index.children.get(parent) ?? []) {
+      const n = index.repeatByRep.get(layer.id)?.count ?? 1
+      layers += n
+      if (n > most) [most, design] = [n, layer]
+    }
+  }
+  return { layers, design }
+}
+
 /** The model in two to four plain sentences. Says only what the config and the
  *  module tree show; a model nobody can instantiate gets told as much. */
 export function explain(doc: GraphDoc, index: GraphIndex, rep: CostReport): string[] {
   if (doc.fidelity === 'weights')
     return ['This model’s code isn’t available here, so the map shows the tensors it stores, not how they work together.']
+  if (drawn(doc)) {
+    const { layers, design } = drawingLayers(doc, index)
+    const said = design && describe(design, doc, index).what
+    return explainParts(doc, index, layers, said?.startsWith('One layer. ') ? said.slice('One layer. '.length) : null)
+  }
   const top = doc.config
   const c = textConfig(doc)
   const arch = doc.architecture ?? ''
@@ -152,6 +179,9 @@ export interface Answer {
   many: Fit[]
   /** when a Mac is too small (they don't gang up): the smallest one that isn't */
   biggerMac: { name: string; weights: string } | null
+  /** a generator's parts run one after another: the gentlest way its biggest one
+   *  fits when only the part at work is on the GPU; null when nothing is gained */
+  turns: { weights: string; part: string; gb: number } | null
   /** GB of GPU memory it takes, whatever the hardware */
   needs: { weights: string; gb: number }[]
   /** rough decode speed of `one`; null when the hardware's bandwidth isn't known */
@@ -169,7 +199,7 @@ export function canRun(doc: GraphDoc, index: GraphIndex, hw: Hardware): Answer {
   const one = options.find((f) => f.plan.fits) ?? null
   const smallest = options[options.length - 1]
   const many: Fit[] = []
-  if (!one && !isMac(hw.name)) {
+  if (!one && !isMac(hw.name) && !drawn(doc)) {
     for (const w of new Set(['stored', smallest.weights])) {
       const f = COUNTS.map((n) => planAt(doc, index, hw, w, n, load)).find((x) => x.plan.fits)
       if (f) many.push(f)
@@ -179,16 +209,28 @@ export function canRun(doc: GraphDoc, index: GraphIndex, hw: Hardware): Answer {
     ? HARDWARE.flatMap((h) => h.items).find(([name, mem]) => isMac(name) && planAt(doc, index, { ...hw, mem }, smallest.weights, 1, load).plan.fits)
     : undefined
   const gb = (f: Fit) => Math.ceil(f.plan.stages[0].totalBytesPerGpu / (1 - hw.headroom) / 2 ** 30)
-  const weightsOnly = doc.fidelity === 'weights'
+  const weightsOnly = doc.fidelity === 'weights' || drawn(doc)
   const speed = one && generates(doc) && !weightsOnly && GPU_SPECS[hw.name]
     ? estimateThroughput(doc, index, hw.name, { T, weights: one.weights, weightBytes: one.plan.request.weightBytes })
     : null
   return {
-    one, many, T, weightsOnly,
+    one, many, T, weightsOnly, turns: inTurns(doc, index, hw, options, one, load),
     biggerMac: mac ? { name: mac[0], weights: smallest.weights } : null,
     needs: (smallest === options[0] ? [options[0]] : [options[0], smallest]).map((f) => ({ weights: f.weights, gb: gb(f) })),
     tokensPerSec: speed && Number.isFinite(speed.decodeTokPerSecB1) ? speed.decodeTokPerSecB1 : null,
   }
+}
+
+function inTurns(doc: GraphDoc, index: GraphIndex, hw: Hardware, options: Fit[], one: Fit | null, load: Load): Answer['turns'] {
+  if ((doc.parts?.length ?? 0) < 2 || isMac(hw.name)) return null // a Mac's memory is shared: nothing to take turns on
+  for (const f of options) {
+    if (f === one) return null
+    const cost = computeCosts(doc, index, { ...load, weights: f.weights, weightBytes: f.plan.request.weightBytes })
+    const sizes = doc.parts!.map((p): [string, number] => [p.name, cost.byNode.get(p.name)?.paramBytes ?? 0])
+    const [part, bytes] = sizes.reduce((a, b) => (b[1] > a[1] ? b : a))
+    if (bytes <= hw.mem * 2 ** 30 * (1 - hw.headroom)) return { weights: f.weights, part, gb: Math.ceil(bytes / (1 - hw.headroom) / 2 ** 30) }
+  }
+  return null
 }
 
 /** Estimates this rough get two digits, and none past what anyone can read. */
