@@ -61,10 +61,10 @@ repository; for the MCP server write `--from "modelmap[mcp]@git+https://github.c
   URLs that reproduce the exact view, keyboard-first (`?` lists shortcuts).
 - **Flow mode** — the animation is the default impression: the landing page opens on a running mini-replay,
   a first visit to any model starts its own replay (once; never under reduced motion), edges drift while it runs,
-  edge thickness encodes the tensor flowing through, and the camera follows the pulse (pan to take over). It replays the traced forward pass: an amber pulse travels the graph in real
-  execution order while a HUD narrates each step with true shapes and a plain-language caption.
-  Repeat stacks compress with a `layer 12 / 36` counter (~12 s for a full 8B replay). Expand a
-  block and the pulse walks its internals. **Micro-views** show a beat's inner choreography —
+  edge thickness encodes the tensor flowing through, and the map stays in view above the captions (pan to take over). It replays the traced forward pass: an amber pulse travels
+  the graph in real execution order, stops at the parts that do the work for as long as a plain sentence about each takes
+  to read, runs through the rest, and counts the repeated layers (`layer 12 / 36`; ~18 s for a full 8B replay). Expand a
+  block and the pulse walks its internals. **details** adds the true tensor shapes and each part's inner steps —
   a block's norm → attention → ⊕ → norm → MLP → ⊕, attention's Q/K/V → scores → softmax → merge,
   a gated MLP, an MoE router — all filled from the model's own config and trace.
 - **Compare** — `/compare/A...B` (or “compare…” in the top bar): two models aligned by path, then by
@@ -179,6 +179,7 @@ repository; for the MCP server write `--from "modelmap[mcp]@git+https://github.c
 - [x] M20 — staying current (0.7.0): transformers 5.26, canary coverage + weekly re-lock, a cache that knows what produced it, workers that survive a quiet minute, a first view that opens a block and fits the screen
 - [x] M21 — two answers first: how it works and can I run it, in words, at the top of the panel
 - [x] M22 — plain modules, one door: every part says what it does; lenses, planner and assumptions behind one button
+- [x] M23 — a replay you can follow: time goes to what the model does, in the panel's words, with the map in sight
 - [x] Deployed on Google Cloud Run (free tier) at https://modelmap.cc; see DEPLOY.md
 
 ## Development

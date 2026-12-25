@@ -1,82 +1,57 @@
-import type { GNode, GraphDoc } from '../types'
+import type { GNode, GraphDoc, GraphIndex } from '../types'
 import type { Beat } from './beats'
-import { sight } from '../analytics/describe'
+import { describe } from '../analytics/describe'
 
-const int = (n: number) => n.toLocaleString('en-US')
+/** Parts the pulse runs through without a stop: they keep the numbers in
+ *  order, they are not where the model does its work. Paused on one, the
+ *  replay still says what it is. */
+export function isPassing(node: GNode, doc: GraphDoc, index: GraphIndex): boolean {
+  return (
+    node.kind === 'norm' || /rotary|dropout|identity|activation/i.test(node.cls) || /^rotary/.test(node.id.split('.').pop() ?? '') ||
+    sentence(node, doc, index) == null
+  )
+}
 
-/** Plain-language, per-kind caption templated from config values — the
- *  educational layer of Flow mode (design doc §08, decided core). */
-export function caption(node: GNode, doc: GraphDoc, beat: Beat): string {
-  const c = doc.config as Record<string, number | undefined>
-  const d = c.hidden_size ?? c.n_embd
-  const heads = c.num_attention_heads ?? c.n_head
-  const kv = c.num_key_value_heads
-  const inter = c.intermediate_size ?? c.moe_intermediate_size
-  const vocab = c.vocab_size
-  const leaf = node.id.split('.').pop() ?? ''
-  const inVision = /(^|\.)(visual|vision|vision_tower|vision_model|image_encoder)(\.|$)/.test(node.id)
-  const vc = (doc.config.vision_config ?? {}) as Record<string, number | undefined>
+const first = (text: string) => /^.*?[.](?=\s+[A-Z]|$)/.exec(text)?.[0] ?? text
 
-  // vision tower & vision→language bridge (VLMs)
-  if (/^patch_embed/.test(leaf) || (inVision && /embed/.test(leaf) && node.kind !== 'norm')) {
-    return vc.patch_size ? `cut the image into ${vc.patch_size}×${vc.patch_size} patches and embed each one` : 'cut the image into patches and embed each one'
+/** What the layers of a stack do, by how many do it: the designs of a mixed
+ *  stack come in many small groups, so the biggest group is not the answer. */
+function designs(stack: string, doc: GraphDoc, index: GraphIndex): { said: string; layers: number }[] {
+  const tally = new Map<string, number>()
+  for (const k of index.children.get(stack) ?? []) {
+    const said = describe(k, doc, index).what
+    if (said) tally.set(said, (tally.get(said) ?? 0) + (index.repeatByRep.get(k.id)?.count ?? 1))
   }
-  if (/^(merger|multi_modal_projector|mm_projector|connector|projector|aligner)$/.test(leaf)) {
-    return 'merge and project the patch features into the language model’s width — they become image tokens in the sequence'
-  }
-  if (inVision && /pos_embed|position/.test(leaf)) return 'add position information for each patch'
-  if (inVision && node.kind === 'attention') return 'every patch attends to every other patch — global context across the image'
-  if (inVision && node.kind === 'mlp') return 'position-wise MLP: transform each patch feature'
-  if (inVision && beat.member && (node.kind === 'container' || node.kind === 'module')) {
-    return `one vision block — patches attend to each other, then a feed-forward transforms each — repeated ${beat.member.count} times`
-  }
-  if (inVision && (node.kind === 'container' || node.kind === 'module') && /^(visual|vision_tower|vision_model)$/.test(leaf)) {
-    return 'the image encoder: patches → transformer blocks → image tokens for the language model'
-  }
+  return [...tally].map(([said, layers]) => ({ said: first(said.replace(/^One layer\. /, '')), layers })).sort((a, b) => b.layers - a.layers)
+}
 
-  if (beat.member && (node.kind === 'container' || node.kind === 'module')) {
-    return `one full block — attention mixes context between positions, the feed-forward transforms each one — repeated ${beat.member.count} times`
+/** One sentence for a stop: the panel's own words (analytics/describe.ts),
+ *  cut to what can be read while the pulse waits. */
+function sentence(node: GNode, doc: GraphDoc, index: GraphIndex): string | null {
+  // a closed stack says what one of its layers does; the count follows
+  const kids = index.children.get(node.id) ?? []
+  const stack = [node, ...(kids.length === 1 ? kids : [])].find((n) => n.kind !== 'moe' && index.repeatsByParent.has(n.id))
+  if (stack) {
+    const all = designs(stack.id, doc, index)
+    const total = all.reduce((n, d) => n + d.layers, 0)
+    if (all.length === 1) return all[0].said
+    if (all.length > 1) return `In ${all[0].layers} of the ${total} layers, ${all[0].said[0].toLowerCase()}${all[0].said.slice(1)}`
   }
+  const said = describe(node, doc, index).what
+  if (!said) return null
+  // the panel leads with what experts share with an MLP; the choice is the news
+  const picked = node.kind === 'moe' && /(?:there are|The experts:) ([\d,]+) small.* goes through (\d+)/.exec(said)
+  if (picked) return `Each token is sent to ${picked[2]} of ${picked[1]} small MLPs (experts). The rest sit out.`
+  return first(said.replace(/^One layer\. /, ''))
+}
 
-  switch (node.kind) {
-    case 'embedding':
-      return vocab && d
-        ? `look up each token id in a ${int(vocab)} × ${int(d)} table — ids become ${int(d)}-dim vectors`
-        : 'token ids become dense vectors'
-    case 'attention':
-      return heads
-        ? `${heads} heads${kv && kv !== heads ? ` (${kv} shared KV)` : ''} let every position attend to ${sight(node, doc) === 'back' ? 'earlier positions' : 'every other'} and mix in their information`
-        : 'positions attend to each other and exchange information'
-    case 'mlp':
-      return inter && d
-        ? `position-wise MLP: expand ${int(d)} → ${int(inter)}, nonlinearity, project back to ${int(d)}`
-        : 'position-wise feed-forward transform'
-    case 'moe': {
-      const experts = c.num_experts ?? c.n_routed_experts ?? c.num_local_experts
-      const topk = c.num_experts_per_tok ?? c.moe_top_k
-      return experts
-        ? `a router sends each token to its top ${topk ?? '?'} of ${experts} experts — only those run`
-        : 'mixture-of-experts: a router picks which experts process each token'
-    }
-    case 'norm':
-      return 'normalize each position’s vector so scales stay stable from layer to layer'
-    case 'head':
-      return vocab
-        ? `project to ${int(vocab)} vocabulary scores — the next-token logits`
-        : 'project hidden states to output scores'
-    case 'linear': {
-      if (/^(q_proj|query)/.test(leaf)) return heads ? `project into ${heads} query heads` : 'query projection'
-      if (/^(k_proj|key)/.test(leaf)) return `project into ${kv ?? heads ?? ''} key heads`.replace('  ', ' ')
-      if (/^(v_proj|value)/.test(leaf)) return `project into ${kv ?? heads ?? ''} value heads`.replace('  ', ' ')
-      if (/^(o_proj|out|dense)/.test(leaf)) return 'merge the attention heads back into the residual stream'
-      if (/gate/.test(leaf)) return 'gating branch of the gated feed-forward'
-      if (/up/.test(leaf)) return 'expand into the feed-forward inner dimension'
-      if (/down/.test(leaf)) return 'project back down into the residual stream'
-      return 'linear transformation'
-    }
-    default:
-      if (/rotary/i.test(node.cls)) return 'precompute rotary position phases used by every attention layer'
-      if (/dropout/i.test(node.cls)) return 'dropout — identity at inference time'
-      return node.cls
+/** What the replay says at a beat; null when there is nothing true to say. */
+export function caption(node: GNode, doc: GraphDoc, index: GraphIndex, beat: Pick<Beat, 'again' | 'member'>): string | null {
+  if (beat.again && beat.member) {
+    const stack = index.repeatsByParent.has(node.id) ? node.id : index.children.get(node.id)?.find((k) => index.repeatsByParent.has(k.id))?.id
+    return stack && designs(stack, doc, index).length > 1
+      ? `Then on through the other layers, one after another: ${beat.member.count} in all.`
+      : `Then the same again, layer after layer: ${beat.member.count} in all.`
   }
+  return sentence(node, doc, index)
 }

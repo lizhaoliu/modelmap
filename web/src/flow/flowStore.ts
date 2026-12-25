@@ -9,8 +9,10 @@ interface FlowUI {
   beatIdx: number
   tCoarse: number
   total: number
-  /** camera tracks the pulse; a manual pan/zoom during flow turns it off */
+  /** camera keeps the pulse in view; a manual pan/zoom hands it over until play is pressed again */
   follow: boolean
+  /** shapes and inner steps, for those who ask */
+  detail: boolean
   /** this activation was the first-visit autoplay, not a user action */
   auto: boolean
   activate: (opts?: { auto?: boolean }) => void
@@ -19,6 +21,7 @@ interface FlowUI {
   pause: () => void
   setSpeed: (s: number) => void
   setFollow: (v: boolean) => void
+  setDetail: (v: boolean) => void
   _setBeat: (i: number) => void
   _setCoarse: (t: number) => void
   _setTotal: (t: number) => void
@@ -39,6 +42,7 @@ export const useFlowStore = create<FlowUI>((set) => ({
   tCoarse: 0,
   total: 0,
   follow: true,
+  detail: localStorage.getItem('mm-flow-detail') === '1',
   auto: false,
   activate: (opts) => {
     syncUrl(true)
@@ -49,10 +53,14 @@ export const useFlowStore = create<FlowUI>((set) => ({
     syncUrl(false)
     set({ active: false, playing: false, auto: false })
   },
-  play: () => set({ playing: true }),
+  play: () => set({ playing: true, follow: true }),
   pause: () => set({ playing: false }),
   setSpeed: (speed) => set({ speed }),
   setFollow: (follow) => set({ follow }),
+  setDetail: (detail) => {
+    localStorage.setItem('mm-flow-detail', detail ? '1' : '0')
+    set({ detail })
+  },
   _setBeat: (beatIdx) => set({ beatIdx }),
   _setCoarse: (tCoarse) => set({ tCoarse }),
   _setTotal: (total) => set({ total }),

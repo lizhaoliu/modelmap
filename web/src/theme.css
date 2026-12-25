@@ -470,9 +470,9 @@ kbd {
 .mm-hud {
   display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; justify-content: center;
   background: var(--card); border: 1px solid var(--line-soft); border-radius: 10px;
-  box-shadow: var(--shadow); padding: 8px 16px; max-width: 100%;
+  box-shadow: var(--shadow); padding: 9px 18px 11px; width: 100%; row-gap: 3px;
 }
-.mm-hud-name { font-family: 'IBM Plex Mono', monospace; font-size: 0.88rem; font-weight: 500; }
+.mm-hud-name { font-family: 'IBM Plex Mono', monospace; font-size: 0.8rem; color: var(--muted); }
 .mm-hud-member {
   font-family: 'IBM Plex Mono', monospace; font-size: 0.74rem;
   color: var(--flow-text); background: var(--flow-wash);
@@ -481,7 +481,7 @@ kbd {
 }
 .mm-hud-shapes { font-family: 'IBM Plex Mono', monospace; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
 .mm-hud-arrow { color: var(--flow-text); }
-.mm-hud-caption { font-size: 0.8rem; color: var(--muted); flex-basis: 100%; text-align: center; }
+.mm-hud-caption { font-size: 0.95rem; line-height: 1.45; flex-basis: 100%; text-align: center; text-wrap: balance; min-height: 1.45em; }
 .mm-dimlab { font-style: normal; font-size: 0.82em; color: var(--flow-text); opacity: 0.85; }
 .mm-flowbar {
   display: flex; align-items: center; gap: 12px; width: 100%;
@@ -495,7 +495,7 @@ kbd {
   font-size: 0.8rem;
 }
 .mm-flow-scrub { flex: 1; accent-color: var(--flow); min-width: 120px; }
-.mm-flow-time, .mm-flow-step {
+.mm-flow-time {
   font-family: 'IBM Plex Mono', monospace; font-size: 0.74rem; color: var(--muted);
   font-variant-numeric: tabular-nums; white-space: nowrap;
 }
@@ -678,12 +678,6 @@ kbd {
   .mm-micro-stage { animation: none; opacity: 1; }
   .mm-micro-dot { display: none; }
 }
-.mm-hud-micro-toggle {
-  font-family: 'IBM Plex Mono', monospace; font-size: 0.7rem; color: var(--muted);
-  border: 1px solid var(--line-soft); border-radius: 999px; padding: 1px 9px;
-}
-.mm-hud-micro-toggle:hover { color: var(--flow-text); border-color: var(--flow); }
-
 /* ---------- overlay / error ---------- */
 .mm-overlay {
   position: absolute; inset: 0; z-index: 30;
@@ -904,8 +898,6 @@ kbd {
 @keyframes mm-glow { 0%, 100% { box-shadow: 0 0 0 0 var(--flow-wash); } 50% { box-shadow: 0 0 10px 3px var(--flow-wash); } }
 @media (prefers-reduced-motion: reduce) { .mm-btn-flow.mm-glow { animation: none; } }
 
-.mm-flow-follow { font-size: 0.7rem; }
-
 /* ---------- M10: live mode ---------- */
 .mm-btn-live.is-on { color: var(--flow-text); border-color: var(--flow); background: var(--flow-wash); }
 .mm-btn-primary { color: var(--flow-text); border-color: var(--flow); background: var(--flow-wash); font-weight: 600; }
@@ -1078,14 +1070,23 @@ kbd {
   .mm-crumbs { top: 8px; left: 8px; max-width: calc(100% - 16px); font-size: 0.68rem; padding: 3px 10px; }
   .mm-controls { top: 8px !important; right: 8px !important; bottom: auto !important; left: auto !important; }
   .mm-controls button { width: 22px; height: 22px; }
-  .mm-flowbar-wrap { bottom: 10px; width: calc(100% - 16px); }
+  .mm-flowbar-wrap, .mm-flowbar-wrap:has(.mm-micro) { bottom: 10px; width: calc(100% - 16px); }
+  .mm-flow-on .mm-controls { display: none; } /* pinch does it, and they sit on the map's corner */
   .mm-hud { padding: 6px 10px; gap: 8px; }
-  .mm-hud-caption { font-size: 0.74rem; }
-  .mm-flow-time, .mm-flow-step { display: none; }
+  .mm-hud-caption { font-size: 0.88rem; min-height: 2.9em; }
+  .mm-flow-time { display: none; }
   .mm-landing { padding: 32px 14px 96px; gap: 20px; }
   .mm-hero-canvas { height: 78px; }
   .mm-hero-node { height: 38px; font-size: 0.62rem; }
-  .mm-flow-follow { display: none; }
+  /* seven steps side by side are seven slivers: one under the other instead */
+  .mm-micro { max-height: 38vh; overflow-y: auto; padding: 8px 12px; }
+  .mm-micro-title { margin-bottom: 4px; }
+  .mm-micro-row { flex-direction: column; gap: 4px; padding-top: 0; }
+  .mm-micro-seg, .mm-micro-seg:last-child { flex: none; }
+  .mm-micro-seg .mm-micro-stage, .mm-micro-seg:last-child .mm-micro-stage { width: 100%; min-height: 0; padding: 4px 9px; display: flex; gap: 10px; align-items: baseline; }
+  .mm-micro-label { flex: 0 0 40%; font-size: 0.72rem; }
+  .mm-micro-note { margin: 0; }
+  .mm-micro-shapes, .mm-micro-arrow, .mm-micro-dot { display: none; }
   .mm-livebar { bottom: 8px; max-height: 70%; padding: 8px 10px 10px; }
   .mm-live-grid { grid-template-columns: 1fr; }
   .mm-btn-live { display: none; }
