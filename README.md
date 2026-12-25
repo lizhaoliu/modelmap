@@ -112,6 +112,10 @@ docker compose up --build
 - **Live interpretability** — in ⚡ live mode, **silence any attention head** and watch the next-token
   probabilities shift (▲/▼ deltas vs baseline; restore is bit-exact), per-head pattern tags (`prev-token`,
   `sink`, `broad`), and qwen2/qwen3 checkpoints join llama/gpt2 in the in-browser engine.
+- **Two answers first** — the panel of every model opens with *how it works*, in a few plain sentences and a
+  replay, and *can I run it?*: pick your hardware once (GPUs by name or size, Macs by unified memory) and it says
+  whether the model fits, and if not, the gentlest precision or the number of GPUs that would — one click puts it
+  on the map. On a phone the same card is the bottom sheet.
 - **The planner, on the map** — the `vram` lens paints serving memory onto the graph: every module shows its
   weights plus the KV cache its attention holds at the chosen context and batch, and a strip above the map holds
   the knobs — context slider, batch, **weight precision** (as stored / bf16 / fp8 / int8 / int4), GPU preset, headroom —
@@ -167,6 +171,7 @@ docker compose up --build
 - [x] M18 — node finder (`/`), revealing deep links, double-click-to-open fixed, VLM cost fix (text_config)
 - [x] M19 — first impressions: gated repos say the fix, pasted URLs / ollama ids normalize, honest fallback banners, Hub-429 hardening, daily trending canary
 - [x] M20 — staying current (0.7.0): transformers 5.26, canary coverage + weekly re-lock, a cache that knows what produced it, workers that survive a quiet minute, a first view that opens a block and fits the screen
+- [x] M21 — two answers first: how it works and can I run it, in words, at the top of the panel
 - [x] Deployed on Google Cloud Run (free tier) at https://modelmap.cc; see DEPLOY.md
 
 ## Development

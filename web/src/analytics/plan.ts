@@ -49,11 +49,25 @@ export interface Plan {
   notes: string[]
 }
 
-export const GPU_PRESETS: [string, number][] = [
-  ['H100 80GB', 80], ['H200 141GB', 141], ['A100 80GB', 80], ['A100 40GB', 40], ['L40S 48GB', 48],
-  ['L4 24GB', 24], ['A10G 24GB', 24], ['RTX 4090 24GB', 24], ['RTX 3090 24GB', 24], ['RTX 5090 32GB', 32],
-  ['MI300X 192GB', 192], ['B200 180GB', 180], ['T4 16GB', 16],
+// A Mac's GPU shares the machine's memory, and macOS keeps part of it back:
+// by default about a third on small machines and a quarter above 32 GB. Apple
+// documents no figure; reports run from 66% to 84%, and this takes the low end.
+const MACS = [8, 16, 24, 32, 36, 48, 64, 96, 128, 192, 256, 512]
+const macUsable = (gb: number) => Math.round(gb * (gb <= 32 ? 2 / 3 : 3 / 4))
+
+/** What people run models on, by the name they know it by → GB a model can use. */
+export const HARDWARE: { group: string; items: [string, number][] }[] = [
+  { group: 'graphics card', items: [
+    ['8GB GPU', 8], ['12GB GPU', 12], ['16GB GPU', 16],
+    ['RTX 3090 24GB', 24], ['RTX 4090 24GB', 24], ['RTX 5090 32GB', 32],
+  ] },
+  { group: 'Mac (Apple silicon)', items: MACS.map((gb): [string, number] => [`Mac ${gb}GB`, macUsable(gb)]) },
+  { group: 'data center', items: [
+    ['T4 16GB', 16], ['L4 24GB', 24], ['A10G 24GB', 24], ['A100 40GB', 40], ['L40S 48GB', 48], ['A100 80GB', 80],
+    ['H100 80GB', 80], ['H200 141GB', 141], ['B200 180GB', 180], ['MI300X 192GB', 192],
+  ] },
 ]
+export const GPU_PRESETS: [string, number][] = HARDWARE.flatMap((h) => h.items)
 
 /** the longest sequence the config declares the model for */
 export function modelContext(doc: GraphDoc): number | null {

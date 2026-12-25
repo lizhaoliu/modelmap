@@ -3,8 +3,8 @@ import { fetchGallery, fetchHealth, gotoCompare, type Gallery, type GalleryEntry
 import { fmtCount, fmtParams } from '../fmt'
 import { useStore } from '../store'
 import { useCostStore } from '../analytics/costStore'
-import { GPU_PRESETS } from '../analytics/plan'
 import { usePlanStore } from '../analytics/planStore'
+import { HardwareOptions } from './HardwareOptions'
 import { HeroFlow } from './HeroFlow'
 import { ModelSearch } from './ModelSearch'
 
@@ -52,7 +52,7 @@ export function Landing() {
         <form className="mm-fit-entry" aria-label="Will it fit on my GPU?" onSubmit={(e) => e.preventDefault()}>
           <span className="mm-fit-q">will it fit on</span>
           <select value={gpuName} onChange={(e) => pickGpu(e.target.value)} aria-label="GPU">
-            {GPU_PRESETS.map(([name]) => <option key={name} value={name}>{name}</option>)}
+            <HardwareOptions />
           </select>
           <span className="mm-fit-q">?</span>
           <ModelSearch placeholder="model id" onPick={(id) => void openFit(loadModel, id, gpuName)} />

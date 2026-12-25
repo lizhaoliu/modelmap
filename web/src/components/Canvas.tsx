@@ -91,7 +91,12 @@ export function Canvas({
   const pad = 0.12
   useEffect(() => (link ? link.group.register(link.id, (v) => setViewport(v)) : undefined), [link, setViewport])
   useEffect(() => {
-    const on = () => fitView({ padding: pad, duration: 200 })
+    const on = () => {
+      // frame the graph below the memory strip, not under it
+      const strip = wrapRef.current?.querySelector('.mm-vrambar') as HTMLElement | null
+      const below = strip ? strip.offsetTop + strip.offsetHeight + 14 : 0
+      fitView({ padding: below ? { x: pad, bottom: pad, top: `${below}px` } : pad, duration: 200 })
+    }
     window.addEventListener('mm:refit', on)
     return () => window.removeEventListener('mm:refit', on)
   }, [fitView, pad])

@@ -412,6 +412,7 @@ footer {
     <li><a href="#m18"><span class="no">28</span>M18 · Finding things</a></li>
     <li><a href="#m19"><span class="no">29</span>M19 · First impressions</a></li>
     <li><a href="#m20"><span class="no">30</span>M20 · Staying current</a></li>
+    <li><a href="#m21"><span class="no">31</span>M21 · Two answers first</a></li>
   </ul>
 </section>
 
@@ -1275,8 +1276,23 @@ footer {
   <p class="accept">accepts when <b>the canary prints a coverage line with its reasons, a second deploy does not re-extract what the first one cached, and a phone opens Qwen3-8B with the block's parts readable</b>.</p>
 </section>
 
+<section id="m21">
+  <span class="eyebrow"><span class="no">31</span> M21 · Two answers first</span>
+  <h2>People arrive with two questions, and the page answered neither in words</h2>
+  <p>How does this model work, and can I run it? A model page showed twenty controls and a list of config keys; the second answer took the right lens or the right button, a GPU, and the idea of trying a lower precision. On a phone there was no way to ask it at all.</p>
+  <ul>
+    <li><strong>The panel opens with both answers.</strong> <em>How it works</em> is two to five sentences built from the config and the module tree (<code>analytics/answer.ts</code>), with the replay and its length. A model known only by its tensors is described as exactly that. Everything that was in the panel follows below.</li>
+    <li><strong>No hardware is assumed.</strong> Until someone names theirs, the card says what the model takes. The choice is shared with the planner and the vram lens, travels in the URL and is remembered for the next model.</li>
+    <li><strong>"Does not fit" is never the last word.</strong> The card walks down from the published weights to the gentlest precision that fits one device, then to a number of GPUs, then says so when neither works. A precision is only offered when it shrinks the checkpoint by a fifth or more: a Q4 file is already int4.</li>
+    <li><strong>Hardware by the name people know it by</strong>: cards by size, and Macs. A Mac's GPU shares the machine's memory and macOS keeps part of it back; Apple documents no figure, reports run from 66% to 84%, and the presets take the low end (two thirds up to 32 GB, three quarters above). Macs do not gang up, so the answer for a small one is a bigger one.</li>
+    <li><strong>Context stops at what the model was made for.</strong> Qwen3-8B on an H100 read "up to 412,511 tokens": what the memory holds, for a model whose limit is 40,960. Both engines now report the smaller number and keep the other as <code>memory_context_tokens</code>.</li>
+    <li><strong>Nothing covers an answer.</strong> At 1280 and 1440 px the module finder sat on the vram strip, and at 1440 on the planner's verdict. The strip now leaves its corner free, popovers open above everything on the map, and the card frames the graph below the strip.</li>
+  </ul>
+  <p class="accept">accepts when <b>a first-time visitor on a phone gets from the map to "fits at int8" on a T4 in one tap and one choice, and no "max context" on the page exceeds the model's own</b>.</p>
+</section>
+
 <footer>
-  modelmap · design doc v1.7 · M1–M20 shipped
+  modelmap · design doc v1.8 · M1–M21 shipped
 </footer>
 
 </div>

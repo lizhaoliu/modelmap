@@ -93,8 +93,8 @@ export function fmtDtype(dtype: string | null | undefined): string {
   return dtype
 }
 
-const VISION = /(^|\.)(visual|vision|vision_tower|vision_model|image_encoder)(\.|$)/
-const LINEAR_ATTN = /(DeltaNet|Mamba|LinearAttention|GatedLinear|SSM|Retention)/i
+export const VISION = /(^|\.)(visual|vision|vision_tower|vision_model|image_encoder)(\.|$)/
+export const LINEAR_ATTN = /(DeltaNet|Mamba|LinearAttention|GatedLinear|SSM|Retention)/i
 
 function num(c: Record<string, unknown>, ...keys: string[]): number | undefined {
   for (const k of keys) if (typeof c[k] === 'number') return c[k] as number

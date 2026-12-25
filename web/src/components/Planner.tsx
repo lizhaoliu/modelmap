@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { fmtBytes, fmtInt } from '../analytics/cost'
 import { useCostStore } from '../analytics/costStore'
-import { GPU_PRESETS, planServing, type PlanRequest } from '../analytics/plan'
+import { planServing, type PlanRequest } from '../analytics/plan'
 import { usePlanStore, type PlanSettings } from '../analytics/planStore'
-import { estimateThroughput, planTraining, type TrainRequest } from '../analytics/train'
+import { estimateThroughput, GPU_SPECS, planTraining, type TrainRequest } from '../analytics/train'
 import { fmtParams } from '../fmt'
 import { useStore } from '../store'
+import { HardwareOptions } from './HardwareOptions'
 
 /** "fit?" — the serving planner (design doc §17): does this model fit on my
  *  GPUs, how would TP/PP split it, and how much context is left for KV. */
@@ -53,6 +54,9 @@ export function Planner({ onClose }: { onClose: () => void }) {
       ? `uvx modelmap plan ${doc.model_id} --gpus ${s.gpus} --gpu-memory ${s.mem} --tp ${s.tp} --pp ${s.pp} -T ${a.T} -B ${a.B} --dtype ${a.dtypeLabel}${a.weightBytes != null ? ` --weights ${a.weights}` : ''} --gpu "${s.gpuName}"`
       : `uvx modelmap train ${doc.model_id} --method ${s.method}${s.method !== 'full' ? ` --rank ${s.rank} --targets ${s.targets}` : ''} --optimizer ${s.optim} --gpus ${s.gpus} --gpu-memory ${s.mem} --sharding ${s.sharding} -T ${a.T} -B ${a.B} --gpu "${s.gpuName}"`
 
+  // the CLI only knows devices whose speed it can estimate; the memory is in the command either way
+  const shownCmd = GPU_SPECS[s.gpuName] ? cmd : cmd.replace(/ --gpu "[^"]*"$/, '')
+
   return (
     <div className="mm-pop mm-planner" role="dialog" aria-label="Serving planner" ref={ref}>
       <div className="mm-plan-head">
@@ -65,7 +69,7 @@ export function Planner({ onClose }: { onClose: () => void }) {
       <div className="mm-plan-grid">
         <label>GPU
           <select value={s.gpuName} onChange={(e) => pickGpu(e.target.value)}>
-            {GPU_PRESETS.map(([name]) => <option key={name} value={name}>{name}</option>)}
+            <HardwareOptions />
           </select>
         </label>
         <label>memory GB <input type="number" min={0} max={100000} value={s.mem} onChange={(e) => upd({ mem: Math.max(0, Number(e.target.value) || 0) })} /></label>
@@ -147,6 +151,7 @@ export function Planner({ onClose }: { onClose: () => void }) {
       </table>}
       {plan && <p className="mm-plan-summary">
         <b>max context at B {a.B}: {plan.maxContextTokens ? fmtInt(plan.maxContextTokens) + ' tokens' : '—'}</b>
+        {plan.maxContextTokens < plan.memoryContextTokens && <> (the model’s own limit)</>}
         {plan.stages.length > 1 && <> · {fmtBytes(plan.stages[0].boundaryBytesOut)} crosses each stage boundary per forward</>}
         <> · weights {fmtBytes(plan.weightBytes)} · KV {fmtBytes(plan.kvBytes)} at T</>
       </p>}
@@ -186,8 +191,8 @@ export function Planner({ onClose }: { onClose: () => void }) {
       )}
       <p className="mm-pop-note">{(s.mode === 'serve' ? [...(plan?.notes ?? []), ...(tput?.notes ?? [])] : train?.notes ?? []).join(' · ')}</p>
       <p className="mm-pop-note">
-        <code>{cmd}</code>
-        <button className="mm-link" onClick={() => void navigator.clipboard.writeText(cmd)} title="copy the CLI command">copy</button>
+        <code>{shownCmd}</code>
+        <button className="mm-link" onClick={() => void navigator.clipboard.writeText(shownCmd)} title="copy the CLI command">copy</button>
       </p>
     </div>
   )
