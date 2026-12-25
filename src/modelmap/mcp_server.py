@@ -8,8 +8,9 @@ list_modules · search_models · export_markdown. Every answer is derived from
 the graph document (meta-device instantiation + traced forward; never the
 weights), and every number comes with the assumptions it was computed under.
 
-Claude Code:   claude mcp add modelmap -- uvx --from 'modelmap[mcp]' modelmap mcp
-Cursor / others: command "uvx", args ["--from", "modelmap[mcp]", "modelmap", "mcp"]
+Claude Code:   claude mcp add modelmap -- uvx --from 'modelmap[mcp]@git+https://github.com/lizhaoliu/modelmap' modelmap mcp
+Cursor / others: command "uvx", args ["--from", "modelmap[mcp]@git+https://github.com/lizhaoliu/modelmap", "modelmap", "mcp"]
+(from GitHub: `modelmap` on PyPI is an unrelated project)
 """
 
 from __future__ import annotations
@@ -247,7 +248,8 @@ def build_server():
             from mcp.server.fastmcp import FastMCP as _Server  # mcp 1.x
         except ImportError as e:
             raise SystemExit(
-                "the MCP server needs the 'mcp' package: pip install 'modelmap[mcp]'  (or: uvx --from 'modelmap[mcp]' modelmap mcp)"
+                "the MCP server needs the 'mcp' package: uv sync --extra mcp  "
+                "(or: uvx --from 'modelmap[mcp]@git+https://github.com/lizhaoliu/modelmap' modelmap mcp)"
             ) from e
     server = _Server(name="modelmap", instructions=INSTRUCTIONS, version=__version__)
     for name, fn in TOOLS:

@@ -217,8 +217,10 @@ Any host that runs a container works. Notes per popular target:
 
 ```bash
 uv build            # dist/*.whl includes the built SPA (run `cd web && npm run build` first)
-uv publish          # once you want it on PyPI; then:
-uvx --index https://download.pytorch.org/whl/cpu modelmap
 ```
+The name `modelmap` on PyPI belongs to an unrelated project (since 2026-11-25), so `uv publish` needs another
+`[project] name` first; the import package and the `modelmap` command can keep theirs. Until then people run it
+from GitHub — `uvx --index https://download.pytorch.org/whl/cpu --from git+https://github.com/lizhaoliu/modelmap modelmap` —
+which has no web UI, because the build is not in the repository.
 The `--index` flag pins the CPU torch wheel (~200 MB) instead of the CUDA build (~2.5 GB).
 CI builds the wheel on every push and attaches it to GitHub releases.
