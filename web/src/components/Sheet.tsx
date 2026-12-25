@@ -13,6 +13,12 @@ export function Sheet({ children, title }: { children: ReactNode; title?: string
   useEffect(() => {
     if (mobile && selected != null) setOpen(true)
   }, [selected, mobile])
+  // a control inside that acts on the map gets out of the map's way
+  useEffect(() => {
+    const close = () => setOpen(false)
+    window.addEventListener('mm:sheet-close', close)
+    return () => window.removeEventListener('mm:sheet-close', close)
+  }, [])
   // the sheet takes real layout space: ask canvases to refit after it animates
   useEffect(() => {
     if (!mobile) return
@@ -20,7 +26,7 @@ export function Sheet({ children, title }: { children: ReactNode; title?: string
     return () => clearTimeout(t)
   }, [open, mobile])
   if (!mobile) return <>{children}</>
-  const label = title ?? (selected != null ? leafName(selected) : 'details')
+  const label = title ?? (selected != null ? leafName(selected) : 'how it works · can I run it?')
   return (
     <div className={`mm-sheet ${open ? 'is-open' : ''}`}>
       <button className="mm-sheet-handle" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-label="Toggle details panel">

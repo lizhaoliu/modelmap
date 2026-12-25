@@ -39,9 +39,9 @@ function load(): PlanSettings {
     return PLAN_DEFAULTS
   }
 }
-function persist(s: PlanSettings) {
+function persist(s: PlanSettings, chosen: boolean) {
   try {
-    localStorage.setItem(KEY, JSON.stringify(s))
+    localStorage.setItem(KEY, JSON.stringify({ ...s, chosen }))
   } catch { /* private mode */ }
   const u = new URL(location.href)
   const set = (k: string, v: number, d: number) => (v === d ? u.searchParams.delete(k) : u.searchParams.set(k, String(v)))
@@ -53,13 +53,27 @@ function persist(s: PlanSettings) {
 
 interface PlanStore {
   s: PlanSettings
+  /** false until the visitor (or the link they followed) names their hardware */
+  chosen: boolean
   upd: (patch: Partial<PlanSettings>) => void
   /** pick a preset by name: sets its memory too */
   pickGpu: (name: string) => void
 }
 
+function wasChosen(): boolean {
+  try {
+    if (new URL(location.href).searchParams.has('gpu')) return true
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<PlanSettings> & { chosen?: boolean }
+    // settings saved before this flag existed: anything but the default was picked by hand
+    return saved.chosen ?? (saved.gpuName != null && saved.gpuName !== PLAN_DEFAULTS.gpuName)
+  } catch {
+    return false
+  }
+}
+
 export const usePlanStore = create<PlanStore>((set, get) => ({
   s: load(),
+  chosen: wasChosen(),
   upd: (patch) => {
     const cur = get().s
     const next = { ...cur, ...patch }
@@ -69,8 +83,9 @@ export const usePlanStore = create<PlanStore>((set, get) => ({
       next.pp = Math.max(1, Math.floor(next.gpus / next.tp))
       if (next.tp * next.pp !== next.gpus) { next.tp = 1; next.pp = next.gpus }
     } else if (patch.tp != null || patch.pp != null) next.gpus = next.tp * next.pp
-    persist(next)
-    set({ s: next })
+    const chosen = get().chosen || patch.gpuName != null || patch.mem != null
+    persist(next, chosen)
+    set({ s: next, chosen })
   },
   pickGpu: (name) => {
     const gb = GPU_PRESETS.find(([n]) => n === name)?.[1]

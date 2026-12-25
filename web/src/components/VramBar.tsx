@@ -1,9 +1,11 @@
 import { useMemo } from 'react'
 import { fmtBytes, fmtInt } from '../analytics/cost'
 import { useCostStore, WEIGHT_OPTIONS } from '../analytics/costStore'
-import { GPU_PRESETS, planServing, type Plan, type PlanRequest } from '../analytics/plan'
+import { isMac, quantizedFit, shortName } from '../analytics/answer'
+import { planServing, type Plan, type PlanRequest } from '../analytics/plan'
 import { usePlanStore } from '../analytics/planStore'
 import { useStore } from '../store'
+import { HardwareOptions } from './HardwareOptions'
 
 const T_STOPS = [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576]
 
@@ -16,6 +18,7 @@ export function VramBar() {
   const index = useStore((s) => s.index)
   const a = useCostStore((s) => s.assumptions)
   const setA = useCostStore((s) => s.setAssumptions)
+  const setLens = useCostStore((s) => s.setLens)
   const s = usePlanStore((st) => st.s)
   const pickGpu = usePlanStore((st) => st.pickGpu)
   const upd = usePlanStore((st) => st.upd)
@@ -29,14 +32,15 @@ export function VramBar() {
     const one = planServing(doc, index, base)
     // the smallest tensor-parallel group this GPU needs (same ladder as the planner's tp menu)
     let needs: { tp: number; plan: Plan } | null = one.fits ? { tp: 1, plan: one } : null
-    if (!needs) {
+    if (!needs && !isMac(s.gpuName)) {
       for (const tp of [2, 4, 8, 16]) {
         const p = planServing(doc, index, { ...base, gpus: tp, tp })
         if (p.fits) { needs = { tp, plan: p }; break }
       }
     }
-    return { one, needs }
-  }, [doc, index, a, s.mem, s.headroom])
+    const smaller = one.fits ? null : quantizedFit(doc, index, { name: s.gpuName, mem: s.mem, headroom: s.headroom }, a)
+    return { one, needs, smaller }
+  }, [doc, index, a, s.gpuName, s.mem, s.headroom])
   if (!doc || !fit) return null
 
   const st = fit.one.stages[0]
@@ -45,7 +49,8 @@ export function VramBar() {
   const pct = (b: number) => (cap > 0 ? Math.min(100, (b / cap) * 100) : 0)
   const over = total > cap
   const tIdx = Math.max(0, T_STOPS.findIndex((t) => t >= a.T))
-  const gpuShort = s.gpuName.replace(/ \d+GB$/, '')
+  const gpuShort = shortName(s.gpuName)
+  const mac = isMac(s.gpuName)
   const kvWins = st.kvBytesPerGpu > st.weightBytesPerGpu
 
   return (
@@ -66,7 +71,7 @@ export function VramBar() {
         </label>
         <label>GPU
           <select value={s.gpuName} onChange={(e) => pickGpu(e.target.value)} aria-label="GPU">
-            {GPU_PRESETS.map(([name]) => <option key={name} value={name}>{name}</option>)}
+            <HardwareOptions />
           </select>
         </label>
         <label>headroom
@@ -74,6 +79,7 @@ export function VramBar() {
             {[0, 0.05, 0.1, 0.15, 0.2, 0.3].map((h) => <option key={h} value={h}>{Math.round(h * 100)}%</option>)}
           </select>
         </label>
+        <button className="mm-vram-close" onClick={() => setLens('none')} aria-label="Close memory settings" title="Close (turns the vram lens off)">×</button>
       </div>
       <div className="mm-vram-verdict">
         <div className={`mm-vram-bar ${over ? 'is-over' : ''}`} title={`${Math.round(pct(total))}% of ${fmtBytes(cap)} usable`}>
@@ -90,10 +96,15 @@ export function VramBar() {
         <span className={`mm-vram-fit ${fit.needs ? (fit.needs.tp === 1 ? 'is-ok' : 'is-multi') : 'is-over'}`}>
           {fit.needs
             ? fit.needs.tp === 1
-              ? <>fits on 1× {gpuShort}{fit.one.maxContextTokens ? <span className="mm-dim"> · up to {fmtInt(fit.one.maxContextTokens)} tokens</span> : null}</>
+              ? <>fits on {mac ? '' : '1× '}{gpuShort}{fit.one.maxContextTokens ? <span className="mm-dim"> · up to {fmtInt(fit.one.maxContextTokens)} tokens{fit.one.maxContextTokens < fit.one.memoryContextTokens ? ', the model’s limit' : ''}</span> : null}</>
               : <>needs {fit.needs.tp}× {gpuShort} <span className="mm-dim">(tensor-parallel)</span></>
-            : <>does not fit on 16× {gpuShort}</>}
+            : <>does not fit on {mac ? '' : '16× '}{gpuShort}</>}
         </span>
+        {fit.smaller && (
+          <button className="mm-btn mm-vram-switch" onClick={() => setA({ weights: fit.smaller!.weights })}>
+            fits {mac ? '' : 'on one '}at {fit.smaller.weights} — switch
+          </button>
+        )}
       </div>
     </div>
   )

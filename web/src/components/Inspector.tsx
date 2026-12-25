@@ -2,6 +2,7 @@ import { fmtBytes, fmtDtype, fmtInt, fmtMacs, type Cost } from '../analytics/cos
 import { useCostStore } from '../analytics/costStore'
 import { fmtParams, fmtPct, leafName } from '../fmt'
 import { useStore } from '../store'
+import { AnswerCard } from './AnswerCard'
 import { Shape } from './Shape'
 import { Treemap } from './Treemap'
 
@@ -79,9 +80,11 @@ export function Inspector() {
           <h2>{doc.model_id}</h2>
           <span className="mm-cls">{doc.architecture ?? 'unknown architecture'}</span>
         </div>
+        <AnswerCard />
+        <h3>the numbers</h3>
         <dl className="mm-kv">
           <dt>parameters</dt>
-          <dd>{doc.params_total.toLocaleString()}</dd>
+          <dd title={doc.params_total.toLocaleString()}>{fmtParams(doc.params_total)}</dd>
           <dt>fidelity</dt>
           <dd>{doc.fidelity}</dd>
           {doc.weights_format && (

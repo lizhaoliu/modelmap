@@ -102,7 +102,7 @@ kbd {
   height: 52px; padding: 0 16px;
   background: var(--card);
   border-bottom: 1px solid var(--line-soft);
-  z-index: 20;
+  z-index: 50; /* its popovers open over everything that floats on the map */
 }
 .mm-brand {
   font-family: 'Bricolage Grotesque', sans-serif;
@@ -407,6 +407,25 @@ kbd {
 .mm-notes { margin-top: 14px; border-left: 3px solid var(--flow); background: var(--flow-wash); border-radius: 0 7px 7px 0; padding: 8px 12px; }
 .mm-notes p { margin: 0 0 4px; font-size: 0.78rem; color: var(--muted); }
 .mm-hint { color: var(--muted); font-size: 0.8rem; margin-top: 20px; line-height: 1.7; }
+
+/* ---------- the two questions, answered first (§31) ---------- */
+.mm-answer { margin-top: 4px; }
+.mm-answer h3 { margin: 16px 0 6px; }
+.mm-answer p { margin: 0 0 6px; font-size: 0.84rem; line-height: 1.5; }
+.mm-answer-watch { margin-top: 4px; color: var(--flow-text); border-color: var(--flow); }
+.mm-answer-hw { display: flex; align-items: center; gap: 8px; font-size: 0.84rem; margin-bottom: 8px; }
+.mm-answer-hw select {
+  flex: 1; min-width: 0; font-family: 'IBM Plex Mono', monospace; font-size: 0.8rem; color: var(--ink);
+  background: var(--code-bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px;
+}
+.mm-answer-verdict p { margin-bottom: 4px; }
+.mm-answer-verdict .is-ok { color: var(--ok); font-weight: 600; }
+.mm-answer-verdict .is-over { color: var(--danger, #D9534F); font-weight: 600; }
+.mm-answer-verdict .is-over .mm-dim { font-weight: 400; }
+.mm-answer-verdict a { color: var(--muted); font-size: 0.76rem; }
+.mm-answer-verdict a:hover { color: var(--flow-text); }
+.mm-answer-switch { margin: 2px 0 6px; color: var(--ok); border-color: var(--ok); }
+.mm-answer .mm-answer-foot { color: var(--muted); font-size: 0.74rem; margin-top: 6px; }
 
 /* ---------- flow mode ---------- */
 .mm-btn.is-on { color: var(--flow-text); border-color: var(--flow); background: var(--flow-wash); }
@@ -1115,7 +1134,12 @@ kbd {
   box-shadow: var(--shadow); padding: 10px 14px;
   display: flex; flex-direction: column; gap: 8px;
 }
+/* leave the finder's corner alone */
+.mm-canvas:has(.mm-finder) .mm-vrambar { left: 14px; transform: none; width: min(940px, calc(100% - 172px)); }
 .mm-canvas:has(.mm-crumbs) .mm-vrambar { top: 60px; }
+.mm-vram-close { color: var(--muted); font-size: 1rem; line-height: 1; padding: 4px 6px; margin-left: auto; }
+.mm-vram-close:hover { color: var(--ink); }
+.mm-vram-switch { padding: 2px 9px; font-size: 0.72rem; color: var(--ok); border-color: var(--ok); }
 .mm-vram-knobs { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 0.76rem; font-weight: 600; }
 .mm-vram-knobs label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .mm-vram-knobs label b { font-family: 'IBM Plex Mono', monospace; font-weight: 500; color: var(--flow-text); min-width: 5.5ch; }
