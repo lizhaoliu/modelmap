@@ -1,4 +1,6 @@
 import type { GraphDoc, GraphIndex } from '../types'
+import { STACK } from '../analytics/answer'
+import { partOf } from '../analytics/parts'
 import { caption, isPassing } from './captions'
 
 /** One animation beat: the pulse dwells on a visible node, showing real
@@ -92,7 +94,8 @@ export function buildFlowScript(
         const seg = id.slice(pfx.length).split('.', 1)[0]
         const ordinal = r.members.indexOf(seg)
         if (ordinal === -1) continue
-        if (!member) {
+        // two blocks of the same make inside a decoder's stage are not layers to count
+        if (!member && STACK.test(r.parent) && !/decodes|sounds/.test(partOf(doc, r.parent)?.role ?? '')) {
           const n = Number(seg)
           member = { index: seg, ordinal: Number.isInteger(n) ? n + 1 : ordinal + 1, count: layersIn(r.parent) }
           key = `${r.parent}#${seg}`

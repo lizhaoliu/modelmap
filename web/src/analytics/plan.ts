@@ -3,6 +3,7 @@
  * analytics.plan_serving in Python — keep the arithmetic identical so the UI,
  * CLI and MCP agree (web/tests/plan.test.ts pins the same fixtures).
  */
+import { drawn } from './parts'
 import type { GraphDoc, GraphIndex } from '../types'
 import { computeCosts, textConfig, type Assumptions } from './cost'
 
@@ -128,7 +129,7 @@ export function planServing(doc: GraphDoc, index: GraphIndex, req: PlanRequest):
     acc += w
   })
   let largestAct = 0
-  for (const n of doc.nodes) {
+  for (const n of drawn(doc) ? [] : doc.nodes) {
     if (n.kind === 'head' || (index.children.get(n.id)?.length ?? 0) > 0) continue
     largestAct = Math.max(largestAct, rep.byNode.get(n.id)?.maxAct ?? 0)
   }
@@ -164,7 +165,7 @@ export function planServing(doc: GraphDoc, index: GraphIndex, req: PlanRequest):
   }
   let maxContextTokens = maxCtx === Infinity ? 0 : Math.max(0, Math.floor(maxCtx))
   if (!stages.some((st) => st.kvBytesPerGpu)) {
-    notes.push('no KV cache (no standard attention layers found); context is not memory-bound here')
+    notes.push(drawn(doc) ? 'weights only: the picture being made takes room too, more the larger it is' : 'no KV cache (no standard attention layers found); context is not memory-bound here')
     maxContextTokens = 0
   }
   if (tp > 1) {

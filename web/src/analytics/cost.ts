@@ -8,6 +8,7 @@
  * the like are counted as "other" (elementwise) or not at all, and every
  * value carries the formula it came from.
  */
+import { drawn } from './parts'
 import { fmtParams } from '../fmt'
 import type { GNode, GraphDoc, GraphIndex } from '../types'
 
@@ -115,7 +116,9 @@ export function textConfig(doc: GraphDoc): Record<string, unknown> {
 export function computeCosts(doc: GraphDoc, index: GraphIndex, a: Assumptions): CostReport {
   const c = textConfig(doc)
   const notes: string[] = []
-  const T0 = (index.dimLabels && [...index.dimLabels.entries()].find(([, l]) => l === 'seq')?.[0]) ?? 7
+  // a generator (parts.ts) has no context to scale to: its numbers are for the small picture it was traced on
+  const gen = drawn(doc)
+  const T0 = gen ? NaN : (index.dimLabels && [...index.dimLabels.entries()].find(([, l]) => l === 'seq')?.[0]) ?? 7
   const B0 = index.traceBatch ?? 1
 
   // multiplicity: how many times a node really occurs (repeat stacks)
@@ -151,7 +154,7 @@ export function computeCosts(doc: GraphDoc, index: GraphIndex, a: Assumptions): 
     })
   }
   const tokensOf = (shape: number[] | undefined, id: string): number => {
-    if (!shape || shape.length < 2) return a.B * a.T
+    if (!shape || shape.length < 2) return gen ? a.B : a.B * a.T
     const s = scale(shape, id)
     let t = prod(s.slice(0, -1))
     if (!(shape[0] === B0 && shape.length > 1)) t *= a.B // batch folded into tokens
@@ -175,11 +178,14 @@ export function computeCosts(doc: GraphDoc, index: GraphIndex, a: Assumptions): 
   // a tied lm_head shares the embedding matrix: real compute, but its
   // parameters are stored (and counted in params_total) only once
   const tiedHeads = new Set<string>()
-  if (c.tie_word_embeddings === true) {
+  const ties = (cfg: Record<string, unknown>) => cfg.tie_word_embeddings === true || (cfg.text_config as Record<string, unknown> | undefined)?.tie_word_embeddings === true
+  const tied = gen ? doc.parts!.filter((p) => p.name && ties(p.config)).map((p) => `${p.name}.`) : c.tie_word_embeddings === true ? [''] : []
+  for (const scope of tied) {
+    const nodes = doc.nodes.filter((n) => n.id.startsWith(scope))
     const embShapes = new Set(
-      doc.nodes.filter((n) => n.kind === 'embedding').flatMap((n) => Object.values(n.weight_shapes ?? {}).map((w) => w.join('x'))),
+      nodes.filter((n) => n.kind === 'embedding').flatMap((n) => Object.values(n.weight_shapes ?? {}).map((w) => w.join('x'))),
     )
-    for (const n of doc.nodes) {
+    for (const n of nodes) {
       if (n.kind === 'head' && Object.values(n.weight_shapes ?? {}).some((w) => embShapes.has(w.join('x')))) tiedHeads.add(n.id)
     }
   }
@@ -242,6 +248,12 @@ export function computeCosts(doc: GraphDoc, index: GraphIndex, a: Assumptions): 
         cost.macs = outElems * perOut
         formula.push(`out_elems × in_ch/groups × kernel = ${fmtInt(outElems)} × ${fmtInt(perOut)}`)
       }
+    } else if (n.kind === 'attention' && gen) {
+      const s = io?.inputs?.[0] ?? []
+      // [batch, patches, width], or a grid [batch, width, height, width of the picture]
+      const [seq, width] = s.length === 3 ? [s[1], s[2]] : s.length === 4 ? [s[2] * s[3], s[1]] : [0, 0]
+      cost.macs = a.B * seq * seq * 2 * width
+      formula.push(`attention core: B × patches² × 2 × width = ${a.B} × ${fmtInt(seq)}² × 2 × ${width}`)
     } else if (n.kind === 'attention') {
       // analytic core: QKᵀ and AV — not modules, so not in the trace
       const vis = VISION.test(n.id)
@@ -306,6 +318,7 @@ export function computeCosts(doc: GraphDoc, index: GraphIndex, a: Assumptions): 
       if (kc.maxAct > root.maxAct) { root.maxAct = kc.maxAct; root.maxActNode = kc.maxActNode }
     }
   }
+  if (gen) notes.push('no context and no KV cache: compute and activations are for one pass over the small picture the map was traced on')
   if (kvSkipped) notes.push(`${kvSkipped} linear-attention layers hold no KV cache`)
   if (tiedHeads.size) notes.push('lm_head is tied to the embedding matrix (stored once)')
   if (E && K) notes.push(`MoE: ${K} of ${E} experts run per token`)
@@ -350,6 +363,11 @@ export const LENSES: { id: Lens; label: string; hint: string }[] = [
   { id: 'memory', label: 'activations', hint: 'what each part’s output takes up in one pass over this context' },
   { id: 'kv', label: 'KV cache', hint: 'what attention keeps for every token of the context' },
 ]
+/** a generator is weights and nothing that grows with a context */
+export const lensesFor = (doc: GraphDoc | null) =>
+  doc && drawn(doc)
+    ? LENSES.filter((l) => l.id === 'vram' || l.id === 'params').map((l) => (l.id === 'vram' ? { ...l, hint: 'weights at the chosen precision' } : l))
+    : LENSES
 /** what each module costs in GPU memory at serving time: its weights plus
  *  the KV cache its attention layers hold for T × B tokens */
 export function vramBytes(cost: Cost | undefined, a: Assumptions): number {

@@ -21,7 +21,7 @@ export interface CatalogEntry {
   kv_heads: number | null
   context: number | null
   kv_bytes_per_token: number
-  macs_per_token: number
+  macs_per_token: number | null // null: makes pictures or video, not tokens
   tags: string[]
   recipe?: string[]
 }

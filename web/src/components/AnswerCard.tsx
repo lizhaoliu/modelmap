@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { canRun, explain, fmtContext, fmtSpeed, generates, isMac, shortName, type Fit } from '../analytics/answer'
 import { useCostStore } from '../analytics/costStore'
+import { drawn } from '../analytics/parts'
 import { deviceName } from '../analytics/plan'
 import { usePlanStore } from '../analytics/planStore'
 import { buildFlowScript } from '../flow/beats'
@@ -74,6 +75,11 @@ export function AnswerCard() {
             <span className="mm-dim">(takes {a.needs[a.one ? 0 : a.needs.length - 1].gb} GB, {hw} has {mem}{isMac(gpuName) ? ' for models' : ''})</span>
           </p>
         )}
+        {chosen && a.turns && (
+          <p className="is-ok">✓ Fits {at(a.turns.weights)} if its parts take turns{' '}
+            <span className="mm-dim">(CPU offload, slower: the biggest, {a.turns.part}, takes {a.turns.gb} GB)</span>
+          </p>
+        )}
         {chosen && a.one && a.one.weights !== 'stored' && <p className="is-ok">✓ Fits at {a.one.weights}</p>}
         {chosen && extras.length > 0 && <p className="mm-answer-extra">{extras.join(' · ')}</p>}
         {chosen && a.one && a.one.weights !== 'stored' && !onMap(a.one) && (
@@ -86,13 +92,13 @@ export function AnswerCard() {
           </p>
         ))}
         {chosen && a.biggerMac && <p className="is-multi">The smallest that would do it: {a.biggerMac.name} {at(a.biggerMac.weights)}</p>}
-        {chosen && !a.one && !a.many.length && !a.biggerMac && <p>{isMac(gpuName) ? 'No Mac is big enough.' : `Not on 16× ${hw} either.`}</p>}
+        {chosen && !a.one && !a.many.length && !a.biggerMac && !a.turns && <p>{isMac(gpuName) ? 'No Mac is big enough.' : drawn(doc) ? 'It needs a card with more memory.' : `Not on 16× ${hw} either.`}</p>}
         {chosen && quantized && canLink && (
           <p><a href={`https://huggingface.co/models?other=base_model:quantized:${doc.model_id}`} target="_blank" rel="noreferrer">quantized versions on Hugging Face ↗</a></p>
         )}
       </div>
       <p className="mm-answer-foot">
-        {a.weightsOnly ? 'estimate, counting the weights only' : generates(doc) ? `estimate for one ${a.T.toLocaleString('en-US')}-token chat` : 'estimate'}
+        {drawn(doc) ? 'estimate, counting the weights; the picture itself takes a few GB more, the larger the more' : a.weightsOnly ? 'estimate, counting the weights only' : generates(doc) ? `estimate for one ${a.T.toLocaleString('en-US')}-token chat` : 'estimate'}
         {' · '}
         <button className="mm-link" onClick={() => (lens !== 'none' ? setLens('none') : open())}>{lens !== 'none' ? 'hide settings' : 'more settings'}</button>
       </p>

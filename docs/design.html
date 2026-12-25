@@ -415,6 +415,7 @@ footer {
     <li><a href="#m21"><span class="no">31</span>M21 · Two answers first</a></li>
     <li><a href="#m22"><span class="no">32</span>M22 · Plain modules, one door</a></li>
     <li><a href="#m23"><span class="no">33</span>M23 · A replay you can follow</a></li>
+    <li><a href="#m24"><span class="no">34</span>M24 · Whoever can build it</a></li>
   </ul>
 </section>
 
@@ -1328,8 +1329,24 @@ footer {
   <p class="accept">accepts when <b>three quarters of the replay is spent at stops, every caption can be read at under five words a second, and a lit part that fits above the captions is never behind them</b>.</p>
 </section>
 
+<section id="m24">
+  <span class="eyebrow"><span class="no">34</span> M24 · Whoever can build it</span>
+  <h2>The map should not ask which library a model comes from</h2>
+  <p>A visitor opened a quantized Qwen-Image-2.1 and got loose parts. transformers does not define image and video generators, so the extractor gave up at the first step and listed tensor names. The library that does define them, diffusers, describes them the same way: a class and a config. And a whole generator is a mix of both, its text encoder from one library and the rest from the other.</p>
+  <ul>
+    <li><strong>One question: who describes this?</strong> A <code>model_type</code> means transformers, a <code>_class_name</code> means diffusers, a <code>model_index.json</code> lists parts from either (<code>assemble.py</code>). From there on there is one path: a module tree on the meta device, a traced forward, arrows, precision, cost. Only classes the installed libraries define are built; a repo's own code still never runs.</li>
+    <li><strong>A description has to agree with the file.</strong> Loose files and GGUFs are matched to a config beside them, or to the parts of the model their card names. Every tensor by name and shape, or, for a file in another tool's naming, the parameter total within 1%. What does not agree is not used, and the page says so. A gated base such as FLUX.1-dev is known by the pipeline class the Hub shows in public; the library's defaults for it are held to the same check.</li>
+    <li><strong>Arrows are what fed what.</strong> The trace now follows tensors: which part's output went into which, through the additions and reshapes in between (<code>trace.Recorder</code>, <code>edges.py</code>). Query, key and value stand side by side in front of the output projection, where execution order had drawn them as a chain. Picture and prompt enter a transformer next to each other. A tensor only asked for its dtype feeds nothing. A U-Net's skips are dashed lines; a layer's residual stream is not drawn, since every layer has one.</li>
+    <li><strong>Values where they are small, shapes where they are large.</strong> These models read numbers in the middle of a forward: how many patches, where the words start. Masks and counts live on the CPU with real values, pictures and weights on meta, and an operation that meets both answers with a shape (<code>diffusion.py</code>).</li>
+    <li><strong>No tokens, no context.</strong> A generator gets its own sentences (<code>analytics/parts.ts</code>): reads the prompt, takes away noise step by step, turns the result into pixels. No KV cache, no context slider, no tokens per second. Its parts run one after another, so when all of it does not fit, the card says whether it fits one part at a time.</li>
+    <li><strong>Three times faster on the way.</strong> 70% of an extraction went into finding each module's line in its source file, 2,700 times for a U-Net of 60 classes. Once per class: SDXL 18 s → 6 s under the profiler, and language models gain as much.</li>
+  </ul>
+  <p>Of 40 public pipelines, 12 were gated or gone. Of the other 28, 25 give a full map and 3 a structural one: a routing operation without a shape-only version (HiDream), an encoder that wants an image (Kandinsky 5), a decoder that only works in tiles (Allegro). Still out of reach: repos whose architecture lives in their own code, or in no library at all.</p>
+  <p class="accept">accepts when <b>the model that was reported opens as one connected map, a pipeline reads from prompt to pixels without a word about tokens, and the traces of 24 language models are unchanged step for step</b>.</p>
+</section>
+
 <footer>
-  modelmap · design doc v1.10 · M1–M23 shipped
+  modelmap · design doc v1.11 · M1–M24 shipped
 </footer>
 
 </div>

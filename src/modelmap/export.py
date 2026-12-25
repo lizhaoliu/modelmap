@@ -54,6 +54,12 @@ def _cell(v: Any) -> Any:
     return v
 
 
+ROLES = {
+    "reads": "reads the prompt", "connects": "passes on what was read", "draws": "removes noise, step by step",
+    "decodes": "turns the result into its final form", "sounds": "makes the sound wave", "other": "",
+}
+
+
 def to_markdown(doc: dict, a: Assumptions | None = None, *, top: int = 12) -> str:
     a = a or Assumptions()
     s = summarize(doc, a)
@@ -80,6 +86,11 @@ def to_markdown(doc: dict, a: Assumptions | None = None, *, top: int = 12) -> st
                 vs = vs[:77] + "…"
             lines.append(f"| {k} | {vs} |")
         lines.append("")
+    if len(s["parts"]) > 1:
+        lines += ["## Parts, in the order they run", "", "| part | class | what it does | params | weights |", "|---|---|---|---|---|"]
+        for p in s["parts"]:
+            lines.append(f"| {p['name']} | {p['cls']} | {ROLES[p['role']]} | {fmt_params(p['params'] or 0)} | {fmt_bytes(p['weight_bytes'] or 0)} |")
+        lines.append("")
     if s["repeat_stacks"]:
         lines += ["## Structure", ""]
         for st in s["repeat_stacks"]:
@@ -87,9 +98,10 @@ def to_markdown(doc: dict, a: Assumptions | None = None, *, top: int = 12) -> st
             lines.append(f"- `{st['parent']}`: ×{st['count']} {n.get('cls', '')} blocks")
         lines.append("")
     lines += [
-        f"## Cost estimates (T = {a.T:,} · B = {a.B} · {a.dtype})", "",
+        "## Cost estimates" if s["parts"] else f"## Cost estimates (T = {a.T:,} · B = {a.B} · {a.dtype})", "",
         "| | |", "|---|---|",
-        f"| compute | {fmt_big(cost['macs_per_token'], 'MAC')}/token · {fmt_big(cost['macs_per_forward'], 'MAC')} per forward |",
+        f"| compute | {fmt_big(cost['macs_per_token'], 'MAC')}/token · {fmt_big(cost['macs_per_forward'], 'MAC')} per forward |"
+        if cost["macs_per_token"] is not None else f"| compute | {fmt_big(cost['macs_per_forward'], 'MAC')} for one pass over a small picture |",
         f"| weights | {fmt_bytes(cost['weight_bytes'])} (stored dtypes) |",
         f"| activations | {fmt_bytes(cost['activation_bytes'])} summed · largest {fmt_bytes(cost['largest_activation_bytes'])} ({cost['largest_activation_node'] or '—'}) |",
     ]

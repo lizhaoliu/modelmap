@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import struct
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from typing import Iterable
 
 from huggingface_hub import HfApi, get_safetensors_metadata, parse_safetensors_file_metadata
@@ -62,17 +64,22 @@ def _collect_tensors(model_id: str, revision: str, token: str | None, notes: lis
 
     failed = 0
     clobbered = 0
-    for f in files:
-        prefix = f.rsplit("/", 1)[0].replace("/", ".") + "." if "/" in f else ""
+
+    def header(f: str):
         try:
-            fm = with_retries(
-                lambda f=f: parse_safetensors_file_metadata(
-                    model_id, f, revision=revision, token=token
-                )
-            )
+            return with_retries(lambda: parse_safetensors_file_metadata(model_id, f, revision=revision, token=token))
         except Exception as e:
             if is_auth_error(e):
                 raise
+            return None
+
+    # side by side, merged in the listing's order: one after another, a repo of
+    # 216 loose files (Kijai/WanVideo_comfy) outlasted the request's time limit
+    with ThreadPoolExecutor(6) as ex:
+        headers = list(ex.map(header, files))
+    for f, fm in zip(files, headers):
+        prefix = f.rsplit("/", 1)[0].replace("/", ".") + "." if "/" in f else ""
+        if fm is None:
             failed += 1
             continue
         for tname, info in fm.tensors.items():
@@ -92,6 +99,49 @@ def _collect_tensors(model_id: str, revision: str, token: str | None, notes: lis
 
 
 TensorTriple = tuple[str, list[int], str]  # (name, shape, dtype)
+
+_SHARD = re.compile(r"-\d{5}-of-\d{5}(?=\.safetensors$)")
+_VARIANT = re.compile(r"\.(fp16|fp32|bf16|int8|non_ema|ema)(?=[.-])", re.I)
+
+
+def main_files(files: list[str], folder: str) -> list[str]:
+    """The safetensors of one component folder: its plain export, or one of
+    its precision variants when that is all there is."""
+    here = [f for f in files if f.endswith(".safetensors") and f.rpartition("/")[0] == folder]
+    sets: dict[str, list[str]] = defaultdict(list)
+    for f in here:
+        sets[_SHARD.sub("", f)].append(f)
+    if not sets:
+        return []
+    best = min(sets, key=lambda s: (bool(_VARIANT.search(s)), "consolidated" in s, s))
+    return sorted(sets[best])
+
+
+def file_sets(src, files: list[str], revision: str, token: str | None) -> list[list[str]]:
+    """Every *.safetensors of the repo, shards together, biggest set first."""
+    here = [f for f in files if f.endswith(".safetensors")]
+    if not here:
+        return []
+    if src.local:
+        size = {f: os.path.getsize(src.repo if os.path.isfile(src.repo) else os.path.join(src.repo, f)) for f in here}
+    else:
+        info = with_retries(lambda: HfApi(token=token).model_info(src.repo, revision=revision, files_metadata=True))
+        size = {s.rfilename: s.size or 0 for s in info.siblings or []}
+    sets: dict[str, list[str]] = defaultdict(list)
+    for f in here:
+        sets[_SHARD.sub("", f)].append(f)
+    return sorted((sorted(g) for g in sets.values()), key=lambda g: (-sum(size.get(f, 0) for f in g), g))
+
+
+def tensors_of(src, files: list[str], revision: str, token: str | None) -> list[TensorTriple]:
+    """The tensor tables of these files, side by side: a pipeline has a dozen."""
+    def one(f: str) -> list[TensorTriple]:
+        if src.local:
+            return local_safetensors(src.repo if os.path.isfile(src.repo) else os.path.join(src.repo, f))
+        fm = with_retries(lambda: parse_safetensors_file_metadata(src.repo, f, revision=revision, token=token))
+        return [(t, list(i.shape), str(i.dtype).lower()) for t, i in fm.tensors.items()]
+    with ThreadPoolExecutor(6) as ex:
+        return [t for part in ex.map(one, files[:40]) for t in part]
 
 
 def local_safetensors(path: str) -> list[TensorTriple]:

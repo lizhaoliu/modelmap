@@ -3,7 +3,8 @@ import { ReactFlowProvider } from '@xyflow/react'
 import { computeCosts, DEFAULT_ASSUMPTIONS, fmtBytes, fmtMacs } from '../analytics/cost'
 import { fetchJson } from '../api'
 import { useCompareStore } from '../compare/compareStore'
-import type { Pair } from '../compare/align'
+import { drawn } from '../analytics/parts'
+import { settings, type Pair } from '../compare/align'
 import { fmtParams, leafName } from '../fmt'
 import { StoreContext, type GraphStore } from '../store'
 import type { GraphDoc, GraphIndex } from '../types'
@@ -12,7 +13,7 @@ import { Sheet } from './Sheet'
 import { Shape } from './Shape'
 
 const CFG_ROWS: [string, string[]][] = [
-  ['layers', ['num_hidden_layers', 'n_layer']], ['hidden', ['hidden_size', 'n_embd']],
+  ['layers', ['num_hidden_layers', 'n_layer', 'num_layers']], ['hidden', ['hidden_size', 'n_embd']],
   ['heads', ['num_attention_heads', 'n_head']], ['kv heads', ['num_key_value_heads']],
   ['ffn', ['intermediate_size', 'n_inner', 'moe_intermediate_size']], ['vocab', ['vocab_size']],
   ['context', ['max_position_embeddings', 'n_positions']], ['experts', ['num_experts', 'n_routed_experts', 'num_local_experts']],
@@ -21,7 +22,7 @@ const CFG_ROWS: [string, string[]][] = [
 
 function cfg(doc: GraphDoc, keys: string[]): string {
   for (const k of keys) {
-    const v = doc.config[k]
+    const v = settings(doc)[k]
     if (typeof v === 'number') return v.toLocaleString('en-US')
     if (typeof v === 'string') return v
   }
@@ -63,7 +64,7 @@ function Summary({ a, b }: { a: { doc: GraphDoc; index: GraphIndex }; b: { doc: 
     [
       ['params', fmtParams(a.doc.params_total), fmtParams(b.doc.params_total)],
       ...CFG_ROWS.map(([label, keys]) => [label, cfg(a.doc, keys), cfg(b.doc, keys)]),
-      ['compute/tok', fmtMacs(costs[0].root.macs / DEFAULT_ASSUMPTIONS.T), fmtMacs(costs[1].root.macs / DEFAULT_ASSUMPTIONS.T)],
+      ['compute/tok', ...[a, b].map((m, i) => (drawn(m.doc) ? '—' : fmtMacs(costs[i].root.macs / DEFAULT_ASSUMPTIONS.T)))],
       ['kv/tok', costs[0].root.kvPerToken ? fmtBytes(costs[0].root.kvPerToken) : '—', costs[1].root.kvPerToken ? fmtBytes(costs[1].root.kvPerToken) : '—'],
     ] as [string, string, string][]
   ).filter(([, x, y]) => !(x === '—' && y === '—'))

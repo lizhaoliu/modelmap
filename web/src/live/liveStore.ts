@@ -76,6 +76,7 @@ export function liveSupport(doc: GraphDoc | null): { ok: boolean; sizeMB: number
   const c = doc.config as Record<string, unknown>
   const arch = c.model_type
   if (doc.model_id.startsWith('local:')) return { ok: false, sizeMB: 0, reason: 'local checkpoints stay on your disk' }
+  if (doc.parts?.length) return { ok: false, sizeMB: 0, reason: 'live inference runs small language models; this one makes pictures, video or sound' }
   if (arch !== 'llama' && arch !== 'gpt2' && arch !== 'qwen2' && arch !== 'qwen3')
     return { ok: false, sizeMB: 0, reason: `live inference supports llama / qwen2 / qwen3 / gpt2 checkpoints (this is ${String(arch ?? 'unknown')})` }
   if (doc.weights_format && doc.weights_format !== 'safetensors')

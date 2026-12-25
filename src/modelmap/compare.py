@@ -72,6 +72,20 @@ def _fmt(v: Any) -> str | None:
     return str(v)
 
 
+def _settings(doc: dict) -> dict[str, Any]:
+    """What a generator is configured by is the config of the part that draws:
+    its document's own names only the pipeline."""
+    return next((p["config"] for p in doc.get("parts") or [] if p["role"] == "draws"), None) or doc.get("config") or {}
+
+
+def _config_keys(doc_a: dict, doc_b: dict) -> list[str]:
+    """Generators share no vocabulary of settings, so each is compared on all
+    of its own; language models on the ones that shape them."""
+    if not (doc_a.get("parts") and doc_b.get("parts")):
+        return CONFIG_KEYS
+    return [k for k in {**_settings(doc_a), **_settings(doc_b)} if not k.startswith("_") and k != "transformers_version"]
+
+
 def align(doc_a: dict, doc_b: dict, ia: Index | None = None, ib: Index | None = None) -> Alignment:
     ia = ia or build_index(doc_a)
     ib = ib or build_index(doc_b)
@@ -150,8 +164,8 @@ def align(doc_a: dict, doc_b: dict, ia: Index | None = None, ib: Index | None = 
     for p in pairs:
         counts[p.status] += 1
     config_diff = []
-    ca_, cb_ = doc_a.get("config") or {}, doc_b.get("config") or {}
-    for k in CONFIG_KEYS:
+    ca_, cb_ = _settings(doc_a), _settings(doc_b)
+    for k in _config_keys(doc_a, doc_b):
         a, b = _fmt(ca_.get(k)), _fmt(cb_.get(k))
         if a != b and (a is not None or b is not None):
             config_diff.append(Change(k, a, b))

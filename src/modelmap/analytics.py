@@ -67,6 +67,12 @@ def _num(c: dict[str, Any], *keys: str) -> float | None:
     return None
 
 
+def is_generator(doc: dict) -> bool:
+    """Makes pictures, video or sound out of noise (twin of parts.ts `drawn`):
+    no context length, no KV cache, no tokens per second."""
+    return bool(doc.get("parts"))
+
+
 def text_config(doc: dict) -> dict[str, Any]:
     """The config with the language model's numbers in reach: multimodal
     configs (Qwen2.5-VL, Llama-4, Gemma-3, …) nest hidden_size / heads /
@@ -257,7 +263,10 @@ def compute_costs(doc: dict, index: Index | None = None, a: Assumptions | None =
     a = a or Assumptions()
     c = text_config(doc)
     notes: list[str] = []
-    T0 = index.trace_seq if index.trace_seq is not None else 7
+    # a generator (doc["parts"]) has no context to scale to: its numbers are
+    # for the small picture it was traced on (twin of cost.ts)
+    gen = is_generator(doc)
+    T0 = None if gen else index.trace_seq if index.trace_seq is not None else 7
     B0 = index.trace_batch if index.trace_batch is not None else 1
 
     mult: dict[str, int] = {}
@@ -298,7 +307,7 @@ def compute_costs(doc: dict, index: Index | None = None, a: Assumptions | None =
 
     def tokens_of(shape: list[int] | None, nid: str) -> float:
         if not shape or len(shape) < 2:
-            return a.B * a.T
+            return a.B if gen else a.B * a.T
         s = scale(shape, nid)
         t = _prod(s[:-1])
         if not (shape[0] == B0 and len(shape) > 1):
@@ -322,12 +331,17 @@ def compute_costs(doc: dict, index: Index | None = None, a: Assumptions | None =
     # a tied lm_head shares the embedding matrix: real compute, but its
     # parameters are stored (and counted in params_total) only once
     tied_heads: set[str] = set()
-    if c.get("tie_word_embeddings") is True:
+    if gen:
+        tied = [p["name"] + "." for p in doc["parts"] if p["name"] and text_config(p).get("tie_word_embeddings") is True]
+    else:
+        tied = [""] if c.get("tie_word_embeddings") is True else []
+    for scope in tied:
+        inside = [n for n in doc["nodes"] if n["id"].startswith(scope)]
         emb_shapes = {
-            tuple(w) for n in doc["nodes"] if n["kind"] == "embedding"
+            tuple(w) for n in inside if n["kind"] == "embedding"
             for w in (n.get("weight_shapes") or {}).values()
         }
-        for n in doc["nodes"]:
+        for n in inside:
             if n["kind"] == "head" and any(tuple(w) in emb_shapes for w in (n.get("weight_shapes") or {}).values()):
                 tied_heads.add(n["id"])
 
@@ -379,6 +393,12 @@ def compute_costs(doc: dict, index: Index | None = None, a: Assumptions | None =
                 per_out = _prod(w[1:])
                 cost.macs = out_elems * per_out
                 formula.append(f"out_elems × in_ch/groups × kernel = {out_elems:,} × {per_out:,}")
+        elif n["kind"] == "attention" and gen:
+            s = ins[0] if ins else []
+            # [batch, patches, width], or a grid [batch, width, height, width of the picture]
+            seq, width = (s[1], s[2]) if len(s) == 3 else (s[2] * s[3], s[1]) if len(s) == 4 else (0, 0)
+            cost.macs = a.B * seq * seq * 2 * width
+            formula.append(f"attention core: B × patches² × 2 × width = {a.B} × {seq:,}² × 2 × {width}")
         elif n["kind"] == "attention":
             vis = bool(VISION.search(nid))
             if not LINEAR_ATTN.search(n["cls"]):
@@ -423,6 +443,11 @@ def compute_costs(doc: dict, index: Index | None = None, a: Assumptions | None =
         root = Cost()
         for n in roots:
             root.add(by_node[n["id"]])
+    if gen:
+        notes.append(
+            "no context and no KV cache: compute and activations are for one pass over "
+            "the small picture the map was traced on"
+        )
     if kv_skipped:
         notes.append(f"{kv_skipped} linear-attention layers hold no KV cache")
     if tied_heads:
@@ -473,6 +498,11 @@ def summarize(doc: dict, a: Assumptions | None = None) -> dict[str, Any]:
         "revision": doc.get("revision"),
         "architecture": doc.get("architecture"),
         "model_type": c.get("model_type"),
+        "parts": [
+            {**{k: p[k] for k in ("name", "cls", "role", "makes")}, "params": (index.by_id.get(p["name"]) or {}).get("params"),
+             "weight_bytes": rep.by_node[p["name"]].param_bytes if p["name"] in rep.by_node else None}
+            for p in doc.get("parts") or []
+        ],
         "recipe": _recipe(doc),
         "fidelity": doc.get("fidelity"),
         "variant": doc.get("variant"),
@@ -496,7 +526,8 @@ def summarize(doc: dict, a: Assumptions | None = None) -> dict[str, Any]:
         "layers": layers,
         "assumptions": asdict(a),
         "cost": {
-            "macs_per_token": root.macs / tokens,
+            # a generator writes no tokens: one pass is the unit
+            "macs_per_token": None if is_generator(doc) else root.macs / tokens,
             "macs_per_forward": root.macs,
             "weight_bytes": root.param_bytes,
             "activation_bytes": root.act_bytes,
@@ -682,7 +713,7 @@ def plan_serving(doc: dict, req: PlanRequest | None = None) -> Plan:
     # serving engine computes logits for sampled tokens only, so the
     # [B, T, vocab] logits tensor would overstate decode-time memory
     largest_act = max(
-        (rep.by_node[n["id"]].max_act for n in doc["nodes"] if n["kind"] != "head" and not (index.children.get(n["id"]) or [])),
+        (rep.by_node[n["id"]].max_act for n in ([] if is_generator(doc) else doc["nodes"]) if n["kind"] != "head" and not (index.children.get(n["id"]) or [])),
         default=0.0,
     )
     stages: list[Stage] = []
@@ -718,7 +749,10 @@ def plan_serving(doc: dict, req: PlanRequest | None = None) -> Plan:
             max_ctx = 0
     max_ctx_i = 0 if max_ctx is math.inf else max(0, int(max_ctx))
     if not any(st.kv_bytes_per_gpu for st in stages):
-        notes.append("no KV cache (no standard attention layers found); context is not memory-bound here")
+        notes.append(
+            "weights only: the picture being made takes room too, more the larger it is" if is_generator(doc)
+            else "no KV cache (no standard attention layers found); context is not memory-bound here"
+        )
         max_ctx_i = 0
     if tp > 1:
         heads = _num(c, "num_attention_heads", "n_head") or 0

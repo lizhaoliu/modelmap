@@ -121,6 +121,8 @@ def structural_tags(doc: dict) -> list[str]:
         for k, v in tc.items():
             c.setdefault(k, v)
     tags: list[str] = []
+    if doc.get("parts"):
+        tags.append(doc["parts"][0]["makes"])
     heads = _num(c, "num_attention_heads", "n_head")
     kv = _num(c, "num_key_value_heads")
     experts = _num(c, "num_experts", "n_routed_experts", "num_local_experts")
@@ -186,7 +188,7 @@ def catalog_entry(doc: dict) -> dict[str, Any]:
         "context": _num(c, "max_position_embeddings", "n_positions"),
         "vocab": _num(c, "vocab_size"),
         "kv_bytes_per_token": rep.root.kv_per_token,
-        "macs_per_token": rep.root.macs / 4096,
+        "macs_per_token": None if doc.get("parts") else rep.root.macs / 4096,
         "tags": structural_tags(doc),
         "recipe": recipe(profile(doc)),
     }
