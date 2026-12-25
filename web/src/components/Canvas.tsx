@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Background,
   BackgroundVariant,
@@ -22,7 +22,7 @@ import { useStore } from '../store'
 import type { Kind } from '../types'
 import { useIsMobile } from '../useMobile'
 import { Breadcrumb } from './Breadcrumb'
-import { VramBar } from './VramBar'
+import { MapSettings } from './MapSettings'
 import { NodeFinder } from './NodeFinder'
 import { FlowBar } from './FlowBar'
 
@@ -90,19 +90,24 @@ export function Canvas({
   const { fitView, fitBounds, setViewport } = useReactFlow()
   const pad = 0.12
   useEffect(() => (link ? link.group.register(link.id, (v) => setViewport(v)) : undefined), [link, setViewport])
+  const wrapRef = useRef<HTMLDivElement | null>(null)
+  /** the whole graph in view — below the settings strip, not under it */
+  const frame = useCallback((duration?: number) => {
+    const strip = wrapRef.current?.querySelector<HTMLElement>('.mm-vrambar')
+    const below = strip ? strip.offsetTop + strip.offsetHeight + 14 : 0
+    // a strip opened up to its planner leaves too little to frame anything in
+    const room = below > 0 && (wrapRef.current?.offsetHeight ?? 0) - below > 200
+    void fitView({ padding: room ? { x: pad, bottom: pad, top: `${below}px` } : pad, duration })
+  }, [fitView, pad])
   useEffect(() => {
-    const on = () => {
-      // frame the graph below the memory strip, not under it
-      const strip = wrapRef.current?.querySelector('.mm-vrambar') as HTMLElement | null
-      const below = strip ? strip.offsetTop + strip.offsetHeight + 14 : 0
-      fitView({ padding: below ? { x: pad, bottom: pad, top: `${below}px` } : pad, duration: 200 })
-    }
+    const on = () => frame(200)
     window.addEventListener('mm:refit', on)
     return () => window.removeEventListener('mm:refit', on)
-  }, [fitView, pad])
+  }, [frame])
 
   const recompute = useCostStore((s) => s.recompute)
   const lens = useCostStore((s) => s.lens)
+  const embed = new URL(location.href).searchParams.get('embed') === '1'
   useEffect(() => { if (costs) recompute(doc, index) }, [doc, index, recompute, costs])
   const [view, setView] = useState<View>({ nodes: [], edges: [], positions: {} })
   const lastModel = useRef<string | null>(null)
@@ -112,7 +117,6 @@ export function Canvas({
   // the layout follows the canvas's own shape (not the window's: a compare
   // pane is tall inside a wide window). null until the canvas is measured —
   // laying out before that would draw one orientation and then flip.
-  const wrapRef = useRef<HTMLDivElement | null>(null)
   const [portrait, setPortrait] = useState<boolean | null>(null)
   const lastPortrait = useRef<boolean | null>(null)
   useEffect(() => {
@@ -229,7 +233,7 @@ export function Canvas({
         // a new model, or the same one re-laid for a canvas that changed
         // shape (rotated phone, resized window): frame the whole map again
         lastModel.current = doc.model_id
-        requestAnimationFrame(() => fitView({ padding: pad }))
+        requestAnimationFrame(() => frame())
       } else if (lastExpanded && v.positions[lastExpanded]) {
         // frame the container that just opened so its extent is unmistakable
         const r = v.positions[lastExpanded]
@@ -242,7 +246,7 @@ export function Canvas({
     return () => {
       alive = false
     }
-  }, [doc, index, expanded, portrait, fitView, fitBounds, lastExpanded, clearLastExpanded, pad, primary])
+  }, [doc, index, expanded, portrait, frame, fitBounds, lastExpanded, clearLastExpanded, pad, primary])
 
   const nodes = useMemo(() => {
     // ancestors of the selection get a strengthened border — the trail
@@ -273,7 +277,7 @@ export function Canvas({
       if (e.key === 'Escape') {
         if (flow.active) flow.deactivate()
         else select(null)
-      } else if (e.key === '0') fitView({ padding: pad, duration: 250 })
+      } else if (e.key === '0') frame(250)
       else if (e.key === 'f' && flowEnabled && doc?.trace.length) {
         flow.active ? flow.deactivate() : flow.activate()
       } else if (e.key === ' ' && flow.active) {
@@ -286,7 +290,7 @@ export function Canvas({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [selected, select, expand, collapse, fitView, doc, api, pad, flowEnabled])
+  }, [selected, select, expand, collapse, frame, doc, api, flowEnabled])
 
   return (
     <div className={`mm-canvas ${flowActive && flowEnabled ? 'mm-flow-on' : ''}`} ref={wrapRef}>
@@ -337,7 +341,7 @@ export function Canvas({
       </ReactFlow>
       <Breadcrumb />
       {primary && !mobile && <NodeFinder />}
-      {lens === 'vram' && !(flowActive && flowEnabled) && <VramBar />}
+      {(lens === 'vram' || (lens !== 'none' && primary && !embed)) && !(flowActive && flowEnabled) && <MapSettings embed={embed || !primary} />}
       {flowEnabled && <FlowBar script={script} api={api} />}
     </div>
   )

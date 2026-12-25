@@ -413,6 +413,7 @@ footer {
     <li><a href="#m19"><span class="no">29</span>M19 · First impressions</a></li>
     <li><a href="#m20"><span class="no">30</span>M20 · Staying current</a></li>
     <li><a href="#m21"><span class="no">31</span>M21 · Two answers first</a></li>
+    <li><a href="#m22"><span class="no">32</span>M22 · Plain modules, one door</a></li>
   </ul>
 </section>
 
@@ -1294,8 +1295,23 @@ footer {
   <p class="accept">accepts when <b>a first-time visitor on a phone gets from the map to "fits at int8" on a T4 in one tap and one choice, and no "max context" on the page exceeds the model's own</b>.</p>
 </section>
 
+<section id="m22">
+  <span class="eyebrow"><span class="no">32</span> M22 · Plain modules, one door</span>
+  <h2>Clicking a part should answer "what is this", and one button should hold the rest</h2>
+  <p>A selected module opened on its class name and tensor shapes. The plain-language text existed, but only inside the replay. And three separate controls — <code>fit?</code>, the <code>vram</code> lens and the <code>T 4,096</code> chip — each held a piece of "can I run it?", next to four more lenses.</p>
+  <ul>
+    <li><strong>Words before facts.</strong> <code>analytics/describe.ts</code> says what a part does, from its place in the tree, its name and class, and its shapes. The numbers in the sentence are the module's own (4,096 → 12,288), not the config's.</li>
+    <li><strong>What it adds up to.</strong> One attention block of Qwen3-8B is 0.5% of the model; the 36 of them are 18%. The second line counts the layers that hold the same part, across the designs of a mixed stack: DeepSeek-V3.1 has experts in 58 of 61 layers, and the same attention in all of them.</li>
+    <li><strong>No sentence beats a wrong one.</strong> Hyper-connections, indexers and compressors get none until someone writes a true one. A weights view says that it goes by names, and does not claim which way attention looks. The replay's caption no longer tells BERT that it attends to "earlier positions".</li>
+    <li><strong>One button.</strong> <em>can I run it?</em> opens the settings strip on the map; the card's "more settings" opens the same one. <em>Color by</em> holds the five lenses, and decides which knobs show. <em>GPUs &amp; fine-tuning</em> unfolds the planner. The top bar goes from fourteen controls to eight. Nothing was removed: every knob, tab, note and CLI line is behind that button, and links with <code>?lens=</code> still work.</li>
+    <li><strong>Hardware is never assumed, anywhere.</strong> The strip, the planner and the landing page used to start on an H100. They now ask, and say what the model takes in the meantime. A preset whose memory was typed over is called by its size.</li>
+    <li><strong>On a phone</strong>, tapping a part explains it, and GPU counts and fine-tuning can be reached for the first time.</li>
+  </ul>
+  <p class="accept">accepts when <b>selecting any part of Qwen3-8B reads as a sentence before the first shape, and every lens and planner setting is reachable from the one button on a desktop and on a phone</b>.</p>
+</section>
+
 <footer>
-  modelmap · design doc v1.8 · M1–M21 shipped
+  modelmap · design doc v1.9 · M1–M22 shipped
 </footer>
 
 </div>

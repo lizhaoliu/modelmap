@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 import { getToken, gotoCompare, gotoModel } from '../api'
 import { useCompareStore } from '../compare/compareStore'
 import { urlCompare } from '../App'
+import { useCostStore } from '../analytics/costStore'
 import { useFlowStore } from '../flow/flowStore'
 import { liveSupport, useLiveStore } from '../live/liveStore'
 import { fmtParams } from '../fmt'
 import { useStore } from '../store'
 import { ExportMenu } from './ExportMenu'
 import { HelpOverlay } from './HelpOverlay'
-import { LensBar } from './LensBar'
+import { openMapSettings } from './MapSettings'
 import { ModelSearch } from './ModelSearch'
 import { TokenPopover } from './TokenPopover'
 
@@ -25,6 +26,8 @@ export function TopBar() {
   const activateFlow = useFlowStore((s) => s.activate)
   const deactivateFlow = useFlowStore((s) => s.deactivate)
   const fileDoc = useStore((s) => s.fileDoc)
+  const lens = useCostStore((s) => s.lens)
+  const setLens = useCostStore((s) => s.setLens)
   const liveOpen = useLiveStore((s) => s.open)
   const toggleLive = useLiveStore((s) => s.toggle)
   const [theme, setTheme] = useState<Theme>(
@@ -115,7 +118,16 @@ export function TopBar() {
         </label>
       )}
       <div className="mm-topbar-center">{!inCompare && doc && <ModelSearch />}</div>
-      {!inCompare && doc && <LensBar />}
+      {!inCompare && doc && (
+        <button
+          className={`mm-btn mm-btn-plan ${lens === 'vram' ? 'is-on' : ''}`}
+          onClick={() => (lens === 'vram' ? setLens('none') : openMapSettings())}
+          aria-pressed={lens === 'vram'}
+          title="Your hardware, context and precision on the map — with GPU counts, fine-tuning, and coloring by compute, activations or KV cache"
+        >
+          can I run it?
+        </button>
+      )}
       {!inCompare && doc && (
         <span className="mm-topbar-rel">
           <button className={`mm-btn mm-btn-cmp ${cmpOpen ? 'is-on' : ''}`} onClick={() => setCmpOpen((v) => !v)} title="Compare this model with another">

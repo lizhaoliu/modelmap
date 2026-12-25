@@ -23,7 +23,7 @@ with sync_playwright() as p:
     canvas_w = page.evaluate("document.querySelector('.mm-canvas').getBoundingClientRect().width")
     check("canvas uses the full width", canvas_w >= iphone["viewport"]["width"] - 2, f"{canvas_w}px")
     check("minimap hidden", page.locator(".mm-minimap").count() == 0)
-    check("secondary top-bar chrome hidden", page.locator(".mm-btn-share").is_hidden() and page.locator(".mm-lens").count() == 0 or page.locator(".mm-lens").first.is_hidden())
+    check("secondary top-bar chrome hidden", page.locator(".mm-btn-share").is_hidden() and page.locator(".mm-btn-plan").is_hidden())
     page.screenshot(path=f"{SHOTS}/mobile-2-graph.png")
 
     # tap a node → sheet opens with details; tap handle → closes

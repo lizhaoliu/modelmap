@@ -68,6 +68,10 @@ export const HARDWARE: { group: string; items: [string, number][] }[] = [
   ] },
 ]
 export const GPU_PRESETS: [string, number][] = HARDWARE.flatMap((h) => h.items)
+export const presetGb = (name: string) => GPU_PRESETS.find(([n]) => n === name)?.[1]
+/** what to call the device being planned for: a preset whose memory was typed
+ *  over is no longer that preset */
+export const deviceName = (gpuName: string, gb: number) => (presetGb(gpuName) === gb ? gpuName : `${gb}GB GPU`)
 
 /** the longest sequence the config declares the model for */
 export function modelContext(doc: GraphDoc): number | null {

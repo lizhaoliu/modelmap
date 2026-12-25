@@ -1,6 +1,6 @@
 /**
- * Planner settings shared by the "fit?" popover (§17/§22) and the on-graph
- * VRAM strip (§26): GPU preset, count, parallelism, fine-tune recipe.
+ * Planner settings shared by the answer card (§31) and the settings strip on
+ * the map (§17/§22/§26): GPU preset, count, parallelism, fine-tune recipe.
  * Persisted to localStorage; the serving layout also travels in the URL.
  */
 import { create } from 'zustand'

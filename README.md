@@ -51,10 +51,11 @@ repository; for the MCP server write `--from "modelmap[mcp]@git+https://github.c
   first view already has one block of the main stack open (attention, MLP and norms on screen without a click),
   every node carries a bar for its share of the parameters, and the layout follows the canvas: left-to-right on a
   wide screen, top-to-bottom on a phone or in a compare pane, long chains folded into rows. Click any
-  node for class, params (absolute + share), dtype, weight shapes with inline dim labels
+  node and it says in plain words what the part does, how many layers have one and how much of the model that
+  adds up to; then come class, params (absolute + share), dtype, weight shapes with inline dim labels
   (`[151936 vocab × 4096 hidden]`), traced I/O shapes (`[1 batch × 7 seq × 4096 hidden]`), and a
   parameter treemap of its children, the module's own attributes (`in_features`, `eps`, kernel…)
-  and a link to its defining source line. A **cost lens** (`params · compute · memory · kv · vram`) re-encodes
+  and a link to its defining source line. **Color by** (parameters · compute · activations · KV cache · memory to run it) re-encodes
   the map with analytic MACs, activation and KV-cache bytes and active-params-per-token for MoE, all
   re-derived live from a what-if bar (sequence length, batch, dtype). Breadcrumb trail, semantic colors, light/dark, shareable
   URLs that reproduce the exact view, keyboard-first (`?` lists shortcuts).
@@ -86,7 +87,7 @@ repository; for the MCP server write `--from "modelmap[mcp]@git+https://github.c
   `/api/compare`, OpenAPI at `/docs`), a Python API, a CLI (`dump · cost · plan · diff`) and an
   **MCP server** so a coding agent can ask "will Qwen3-32B fit on 2×A100 at 32k?" — see [docs/API.md](docs/API.md).
   A Chrome extension / userscript adds a *view in modelmap* button to Hugging Face pages ([extensions/](extensions/)).
-- **Serving + fine-tuning planner** — `fit?` in the top bar has two tabs. *Serve*: GPUs × memory, TP/PP
+- **Serving + fine-tuning planner** — *GPUs & fine-tuning* in the map settings has two tabs. *Serve*: GPUs × memory, TP/PP
   split, per-stage weights / KV / activation bytes, fits?, KV-limited max context — plus **roofline speed
   estimates** per GPU preset (prefill tok/s compute-bound, decode tok/s bandwidth-bound, MoE streams active
   experts only). *Fine-tune*: full / **LoRA / QLoRA** with rank and target choices, AdamW vs 8-bit, ZeRO-2/3
@@ -119,10 +120,10 @@ repository; for the MCP server write `--from "modelmap[mcp]@git+https://github.c
   replay, and *can I run it?*: pick your hardware once (GPUs by name or size, Macs by unified memory) and it says
   whether the model fits, and if not, the gentlest precision or the number of GPUs that would — one click puts it
   on the map. On a phone the same card is the bottom sheet.
-- **The planner, on the map** — the `vram` lens paints serving memory onto the graph: every module shows its
+- **The planner, on the map** — *can I run it?* in the top bar paints serving memory onto the graph: every module shows its
   weights plus the KV cache its attention holds at the chosen context and batch, and a strip above the map holds
-  the knobs — context slider, batch, **weight precision** (as stored / bf16 / fp8 / int8 / int4), GPU preset, headroom —
-  with the verdict: weights + KV + activations stacked against the card (`fits on 1× RTX 4090 · up to 45k tokens`,
+  the knobs — context slider, batch, **weight precision** (as stored / bf16 / fp8 / int8 / int4), your hardware, what to color by —
+  with the verdict: weights + KV + activations stacked against the card (`fits on 1× RTX 4090 · up to 40,960 tokens`,
   `needs 2× (tensor-parallel)`). Drag context to 128k and watch the cache outweigh the model. The landing page
   opens with *will it fit on &lt;GPU&gt;?* and every gallery card has a `fit?` button. The precision toggle is the same
   `--weights int4` on the CLI, `weights=int4` on `/api/plan` and `/api/summary`, and `weights` on the MCP tools.
@@ -177,6 +178,7 @@ repository; for the MCP server write `--from "modelmap[mcp]@git+https://github.c
 - [x] M19 — first impressions: gated repos say the fix, pasted URLs / ollama ids normalize, honest fallback banners, Hub-429 hardening, daily trending canary
 - [x] M20 — staying current (0.7.0): transformers 5.26, canary coverage + weekly re-lock, a cache that knows what produced it, workers that survive a quiet minute, a first view that opens a block and fits the screen
 - [x] M21 — two answers first: how it works and can I run it, in words, at the top of the panel
+- [x] M22 — plain modules, one door: every part says what it does; lenses, planner and assumptions behind one button
 - [x] Deployed on Google Cloud Run (free tier) at https://modelmap.cc; see DEPLOY.md
 
 ## Development

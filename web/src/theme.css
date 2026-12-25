@@ -118,7 +118,7 @@ kbd {
 }
 .mm-model-chip:has(.mm-vs) { max-width: 64ch; }
 .mm-topbar-center { flex: 1; display: flex; justify-content: center; min-width: 120px; }
-.mm-topbar .mm-fidelity, .mm-topbar .mm-total-params, .mm-variant, .mm-lens { flex: none; }
+.mm-topbar .mm-fidelity, .mm-topbar .mm-total-params, .mm-variant { flex: none; }
 /* the model id is the one item that may give way: it ellipsizes (the full id
    is in its tooltip and the inspector) before any control leaves the bar */
 .mm-model-chip { flex: 0 1 auto; min-width: 9ch; }
@@ -137,16 +137,12 @@ kbd {
   .mm-topbar-utils > .mm-btn-token, .mm-topbar-utils > .mm-btn-theme,
   .mm-topbar-utils > .mm-btn-gh, .mm-topbar-utils > .mm-btn-help { display: none; }
   .mm-btn-more { display: inline-flex; }
-  .mm-lens-label { display: none; }
-  .mm-lens-assume { max-width: 30ch; overflow: hidden; text-overflow: ellipsis; }
 }
 @media (max-width: 1560px) { .mm-topbar .mm-total-params { display: none; } }
 @media (max-width: 1500px) { .mm-topbar { gap: 8px; } .mm-topbar .mm-btn { padding: 5px 9px; } }
-@media (max-width: 1400px) { .mm-topbar .mm-btn-share { display: none; } .mm-topbar .mm-variant select { max-width: 9ch; } .mm-topbar .mm-lens-assume { max-width: 22ch; } }
+@media (max-width: 1400px) { .mm-topbar .mm-btn-share { display: none; } .mm-topbar .mm-variant select { max-width: 9ch; } }
 @media (max-width: 1320px) {
   .mm-topbar .mm-fidelity { display: none; } .mm-model-chip { max-width: 18ch; }
-  /* five lens buttons become one dropdown: the widest control in the bar gives way last */
-  .mm-topbar .mm-lens-seg { display: none; } .mm-topbar .mm-lens-select { display: inline-block; }
 }
 @media (max-width: 1180px) and (min-width: 821px) {
   /* narrow desktop windows: let the bar wrap to two rows rather than clip */
@@ -427,6 +423,11 @@ kbd {
 .mm-answer-switch { margin: 2px 0 6px; color: var(--ok); border-color: var(--ok); }
 .mm-answer .mm-answer-foot { color: var(--muted); font-size: 0.74rem; margin-top: 6px; }
 
+/* ---------- a module, in words before its facts (§32) ---------- */
+.mm-says { margin: 10px 0 12px; }
+.mm-says p { margin: 0 0 5px; font-size: 0.88rem; line-height: 1.5; }
+.mm-says p.mm-dim { font-size: 0.78rem; }
+
 /* ---------- flow mode ---------- */
 .mm-btn.is-on { color: var(--flow-text); border-color: var(--flow); background: var(--flow-wash); }
 .mm-btn:disabled { opacity: 0.45; cursor: default; }
@@ -505,34 +506,6 @@ kbd {
 }
 
 /* ---------- cost lens ---------- */
-.mm-lens { display: flex; align-items: center; gap: 8px; }
-.mm-lens-seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
-.mm-lens-btn {
-  font-family: 'IBM Plex Mono', monospace; font-size: 0.72rem; color: var(--muted);
-  padding: 4px 8px; border-right: 1px solid var(--line-soft);
-}
-.mm-lens-btn:last-child { border-right: none; }
-.mm-lens-select {
-  display: none; font-family: 'IBM Plex Mono', monospace; font-size: 0.74rem; color: var(--muted);
-  background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 4px 8px; cursor: pointer;
-}
-.mm-lens-select.is-on { color: var(--flow-text); border-color: var(--flow); background: var(--flow-wash); }
-.mm-lens-label {
-  font-family: 'IBM Plex Mono', monospace; font-size: 0.62rem; text-transform: uppercase; letter-spacing: 0.08em;
-  color: var(--muted); background: var(--code-bg); padding: 5px 8px 5px 10px; border-right: 1px solid var(--line-soft);
-  display: inline-flex; align-items: center; cursor: default;
-}
-.mm-lens-btn:hover { color: var(--ink); }
-.mm-lens-btn.is-on { color: var(--flow-text); background: var(--flow-wash); }
-.mm-lens-assume { white-space: nowrap; }
-.mm-whatif { width: 360px; }
-.mm-whatif label { display: flex; flex-direction: column; gap: 4px; font-size: 0.78rem; font-weight: 500; }
-.mm-whatif label b { font-family: 'IBM Plex Mono', monospace; font-weight: 500; color: var(--flow-text); }
-.mm-whatif input[type=range] { accent-color: var(--flow); width: 100%; }
-.mm-whatif input[type=number], .mm-whatif select {
-  font-family: 'IBM Plex Mono', monospace; font-size: 0.8rem; color: var(--ink);
-  background: var(--code-bg); border: 1px solid var(--line-soft); border-radius: 7px; padding: 5px 8px;
-}
 /* heat wash: amber = share of the active lens metric (0–100 → alpha) */
 .mm-node.has-heat, .mm-container.has-heat {
   box-shadow: inset 0 0 0 999px color-mix(in srgb, var(--flow) calc(var(--heat, 0) * 1%), transparent);
@@ -808,7 +781,7 @@ kbd {
 .mm-local-entry input:focus { border-color: var(--flow); outline: none; }
 
 /* ---------- M8: serving planner ---------- */
-.mm-planner { width: min(560px, 94vw); gap: 10px; }
+.mm-planner { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--line-soft); padding-top: 10px; }
 .mm-plan-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .mm-plan-head b { font-size: 0.92rem; }
 .mm-plan-tabs { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
@@ -820,7 +793,7 @@ kbd {
 .mm-plan-verdict { font-family: 'IBM Plex Mono', monospace; font-size: 0.72rem; font-weight: 500; padding: 2px 9px; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.06em; }
 .mm-plan-verdict.is-ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
 .mm-plan-verdict.is-over { color: var(--c-attn); background: var(--wash-attn); }
-.mm-plan-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 12px; }
+.mm-plan-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 8px 12px; }
 .mm-plan-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 0.72rem; font-weight: 500; color: var(--muted); }
 .mm-plan-grid input, .mm-plan-grid select {
   font-family: 'IBM Plex Mono', monospace; font-size: 0.8rem; color: var(--ink); background: var(--code-bg);
@@ -1094,7 +1067,7 @@ kbd {
   .mm-compare .mm-cmp-body { flex-direction: column; }
   .mm-canvas { flex: 1; min-height: 0; }
   .mm-topbar { height: 48px; padding: 0 10px; gap: 8px; }
-  .mm-model-chip, .mm-total-params, .mm-lens, .mm-btn-share, .mm-topbar .mm-btn-cmp, .mm-btn-export,
+  .mm-model-chip, .mm-total-params, .mm-btn-plan, .mm-btn-share, .mm-topbar .mm-btn-cmp, .mm-btn-export,
   .mm-fidelity, .mm-topbar .mm-btn-token, .mm-topbar .mm-btn-theme, .mm-variant, .mm-topbar .mm-btn-gh { display: none; }
   .mm-embed-badge { font-size: 0.7rem; }
   .mm-topbar-center { min-width: 0; }
@@ -1133,18 +1106,23 @@ kbd {
   background: var(--card); border: 1px solid var(--line-soft); border-radius: 12px;
   box-shadow: var(--shadow); padding: 10px 14px;
   display: flex; flex-direction: column; gap: 8px;
+  max-height: calc(100% - 28px); overflow-y: auto;
 }
 /* leave the finder's corner alone */
 .mm-canvas:has(.mm-finder) .mm-vrambar { left: 14px; transform: none; width: min(940px, calc(100% - 172px)); }
 .mm-canvas:has(.mm-crumbs) .mm-vrambar { top: 60px; }
-.mm-vram-close { color: var(--muted); font-size: 1rem; line-height: 1; padding: 4px 6px; margin-left: auto; }
+.mm-vram-readout { margin: 0; font-size: 0.8rem; }
+.mm-vram-more { margin-left: auto; padding: 2px 9px; font-size: 0.72rem; }
+.mm-vram-past { color: var(--flow-text); }
+.mm-vram-close { position: absolute; top: 10px; right: 8px; color: var(--muted); font-size: 1rem; line-height: 1; padding: 6px 8px; }
+.mm-vram-knobs { padding-right: 24px; }
 .mm-vram-close:hover { color: var(--ink); }
 .mm-vram-switch { padding: 2px 9px; font-size: 0.72rem; color: var(--ok); border-color: var(--ok); }
 .mm-vram-knobs { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 0.76rem; font-weight: 600; }
 .mm-vram-knobs label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .mm-vram-knobs label b { font-family: 'IBM Plex Mono', monospace; font-weight: 500; color: var(--flow-text); min-width: 5.5ch; }
-.mm-vram-ctx { flex: 1 1 220px; }
-.mm-vram-ctx input[type=range] { flex: 1; min-width: 120px; accent-color: var(--flow); }
+.mm-vram-ctx { flex: 1 1 190px; }
+.mm-vram-ctx input[type=range] { flex: 1; min-width: 70px; accent-color: var(--flow); }
 .mm-vram-knobs input[type=number], .mm-vram-knobs select {
   font-family: 'IBM Plex Mono', monospace; font-size: 0.76rem; color: var(--ink);
   background: var(--code-bg); border: 1px solid var(--line-soft); border-radius: 7px; padding: 4px 7px;
@@ -1169,7 +1147,12 @@ kbd {
   .mm-zoo-lineage-item .mm-zoo-member { min-width: 0; width: 100%; }
   .mm-vrambar { top: 10px; width: calc(100% - 16px); padding: 8px 10px; }
   .mm-vram-knobs { gap: 8px; }
+  /* the card in the sheet says the rest */
+  .mm-vram-fit .mm-dim, .mm-plan-bar { display: none; }
 }
+
+/* on a phone "color by" has the first row, and the close button's corner, to itself */
+@media (max-width: 440px) { .mm-vram-knobs { padding-right: 0; } }
 
 /* ---------- node finder (§28): `/` finds a module in the open graph ---------- */
 .mm-finder { position: absolute; right: 14px; top: 14px; z-index: 35; }

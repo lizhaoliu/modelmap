@@ -344,11 +344,11 @@ export function fmtMacs(n: number): string {
 
 export type Lens = 'none' | 'params' | 'compute' | 'memory' | 'kv' | 'vram'
 export const LENSES: { id: Lens; label: string; hint: string }[] = [
-  { id: 'params', label: 'params', hint: 'parameter count' },
-  { id: 'compute', label: 'compute', hint: 'MACs per forward at the chosen T and B (estimate)' },
-  { id: 'memory', label: 'memory', hint: 'output activation bytes at the chosen T, B and dtype' },
-  { id: 'kv', label: 'kv', hint: 'KV-cache bytes per token' },
-  { id: 'vram', label: 'vram', hint: 'GPU memory to serve: weights at the chosen precision + the KV cache at this context and batch — watch attention grow with context' },
+  { id: 'vram', label: 'memory to run it', hint: 'weights at the chosen precision, plus the KV cache at this context and batch' },
+  { id: 'params', label: 'parameters', hint: 'how many learned numbers each part holds' },
+  { id: 'compute', label: 'compute', hint: 'multiply-adds each part does in one pass over this context (estimate)' },
+  { id: 'memory', label: 'activations', hint: 'what each part’s output takes up in one pass over this context' },
+  { id: 'kv', label: 'KV cache', hint: 'what attention keeps for every token of the context' },
 ]
 /** what each module costs in GPU memory at serving time: its weights plus
  *  the KV cache its attention layers hold for T × B tokens */

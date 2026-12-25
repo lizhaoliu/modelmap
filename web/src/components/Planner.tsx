@@ -1,32 +1,31 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo } from 'react'
 import { fmtBytes, fmtInt } from '../analytics/cost'
-import { useCostStore } from '../analytics/costStore'
-import { planServing, type PlanRequest } from '../analytics/plan'
+import { DTYPE_OPTIONS, useCostStore } from '../analytics/costStore'
+import { deviceName, planServing, type PlanRequest } from '../analytics/plan'
 import { usePlanStore, type PlanSettings } from '../analytics/planStore'
+import { shortName } from '../analytics/answer'
 import { estimateThroughput, GPU_SPECS, planTraining, type TrainRequest } from '../analytics/train'
 import { fmtParams } from '../fmt'
 import { useStore } from '../store'
-import { HardwareOptions } from './HardwareOptions'
 
 // from GitHub, spelled out: `modelmap` on PyPI is somebody else's package
 const CLI = 'uvx --index https://download.pytorch.org/whl/cpu --from git+https://github.com/lizhaoliu/modelmap modelmap'
 
-/** "fit?" — the serving planner (design doc §17): does this model fit on my
- *  GPUs, how would TP/PP split it, and how much context is left for KV. */
+/** "GPUs & fine-tuning", the far end of the settings strip (design doc §17,
+ *  §22): how several GPUs would split the model, how fast it would run, and
+ *  what it takes to fine-tune. The hardware itself is picked in the strip. */
 export function Planner({ onClose }: { onClose: () => void }) {
   const doc = useStore((s) => s.doc)
   const index = useStore((s) => s.index)
   const a = useCostStore((s) => s.assumptions)
   const s = usePlanStore((st) => st.s)
   const upd = usePlanStore((st) => st.upd)
-  const pickGpu = usePlanStore((st) => st.pickGpu)
-  const ref = useRef<HTMLDivElement>(null)
+  const chosen = usePlanStore((st) => st.chosen)
+  const setA = useCostStore((st) => st.setAssumptions)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    const onDown = (e: MouseEvent) => !ref.current?.contains(e.target as globalThis.Node) && onClose()
     window.addEventListener('keydown', onKey)
-    const t = setTimeout(() => document.addEventListener('mousedown', onDown), 0)
-    return () => { window.removeEventListener('keydown', onKey); clearTimeout(t); document.removeEventListener('mousedown', onDown) }
+    return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
   const plan = useMemo(() => {
@@ -61,20 +60,15 @@ export function Planner({ onClose }: { onClose: () => void }) {
   const shownCmd = GPU_SPECS[s.gpuName] ? cmd : cmd.replace(/ --gpu "[^"]*"$/, '')
 
   return (
-    <div className="mm-pop mm-planner" role="dialog" aria-label="Serving planner" ref={ref}>
+    <div className="mm-planner" role="group" aria-label="GPUs and fine-tuning">
       <div className="mm-plan-head">
         <span className="mm-plan-tabs" role="tablist" aria-label="Planner mode">
           <button role="tab" aria-selected={s.mode === 'serve'} className={s.mode === 'serve' ? 'is-on' : ''} onClick={() => upd({ mode: 'serve' })}>serve</button>
           <button role="tab" aria-selected={s.mode === 'train'} className={s.mode === 'train' ? 'is-on' : ''} onClick={() => upd({ mode: 'train' })}>fine-tune</button>
         </span>
-        <span className={`mm-plan-verdict ${(plan ?? train)!.fits ? 'is-ok' : 'is-over'}`}>{(plan ?? train)!.fits ? 'fits' : 'does not fit'}</span>
+        {chosen && <span className={`mm-plan-verdict ${(plan ?? train)!.fits ? 'is-ok' : 'is-over'}`}>{(plan ?? train)!.fits ? 'fits' : 'does not fit'} on {s.gpus}× {shortName(deviceName(s.gpuName, s.mem))}</span>}
       </div>
       <div className="mm-plan-grid">
-        <label>GPU
-          <select value={s.gpuName} onChange={(e) => pickGpu(e.target.value)}>
-            <HardwareOptions />
-          </select>
-        </label>
         <label>memory GB <input type="number" min={0} max={100000} value={s.mem} onChange={(e) => upd({ mem: Math.max(0, Number(e.target.value) || 0) })} /></label>
         <label>GPUs <input type="number" min={1} max={4096} value={s.gpus} onChange={(e) => upd({ gpus: Math.max(1, Math.floor(Number(e.target.value) || 1)) })} /></label>
         {s.mode === 'serve' && <label>tensor ∥ <select value={s.tp} onChange={(e) => upd({ tp: Number(e.target.value) })}>{tpOptions.map((x) => <option key={x} value={x}>{x}</option>)}</select></label>}
@@ -127,9 +121,10 @@ export function Planner({ onClose }: { onClose: () => void }) {
             <span><input type="checkbox" checked={s.flash} onChange={(e) => upd({ flash: e.target.checked })} /> flash attn</span>
           </label>
         )}
+        {s.mode === 'serve' && <label>cache stored as <select value={a.dtypeLabel} onChange={(e) => setA({ dtypeLabel: e.target.value })}>{DTYPE_OPTIONS.map((d) => <option key={d} value={d}>{d}</option>)}</select></label>}
         <label>headroom <select value={s.headroom} onChange={(e) => upd({ headroom: Number(e.target.value) })}>{[0, 0.05, 0.1, 0.15, 0.2, 0.3].map((h) => <option key={h} value={h}>{Math.round(h * 100)}%</option>)}</select></label>
       </div>
-      <p className="mm-plan-assume">at T {fmtInt(a.T)} · B {a.B}{s.mode === 'train' ? '/gpu · bf16 training' : ` · ${a.dtypeLabel}${a.weightBytes != null ? ` · weights ${a.weights}` : ''}`} (change in the assumptions chip) · capacity {fmtBytes(cap)}/GPU</p>
+      <p className="mm-plan-assume">at T {fmtInt(a.T)} · B {a.B}{s.mode === 'train' ? '/gpu · bf16 training' : ` · ${a.dtypeLabel}${a.weightBytes != null ? ` · weights ${a.weights}` : ''}`}{chosen && ` · capacity ${fmtBytes(cap)}/GPU`}</p>
       {plan && <table className="mm-plan-table">
         <thead><tr><th>stage</th><th>layers</th><th>weights</th><th>kv</th><th>act</th><th>total / GPU</th></tr></thead>
         <tbody>
@@ -158,7 +153,7 @@ export function Planner({ onClose }: { onClose: () => void }) {
         {plan.stages.length > 1 && <> · {fmtBytes(plan.stages[0].boundaryBytesOut)} crosses each stage boundary per forward</>}
         <> · weights {fmtBytes(plan.weightBytes)} · KV {fmtBytes(plan.kvBytes)} at T</>
       </p>}
-      {tput && (
+      {tput && chosen && (
         <p className="mm-plan-summary">
           <b>speed on {tput.gpu}{s.tp > 1 ? ` × ${s.tp}` : ''} ≈ {fmtInt(tput.prefillTokPerSec)} tok/s prefill · {fmtInt(tput.decodeTokPerSecB1)} tok/s decode at B 1</b>
           {a.B > 1 && <> · {fmtInt(tput.decodeTokPerSecAtB)} tok/s total at B {a.B}</>}
