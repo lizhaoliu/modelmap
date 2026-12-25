@@ -728,3 +728,53 @@ def test_seed_dir_is_read_through_and_never_written(monkeypatch, tmp_path):
     # pointing the seed at the cache itself is a no-op, not a double count
     monkeypatch.setenv("MODELMAP_CACHE_SEED", str(live))
     assert cache.seed_dir() is None
+
+
+# ------------------------------------------------------- the SPA's files and paths
+
+
+def test_a_hub_shaped_path_names_a_model():
+    hub = server._hub_path
+    assert hub("Qwen/Qwen3-8B") == "Qwen/Qwen3-8B"
+    assert hub("Qwen/Qwen3-8B/tree/main") == "Qwen/Qwen3-8B"
+    assert hub("Qwen/Qwen3-8B/blob/main/config.json") == "Qwen/Qwen3-8B"
+    assert hub("unsloth/X-GGUF:Q4_K_M") == "unsloth/X-GGUF:Q4_K_M"
+    for path in ("", "models", "gpt2", "m/Qwen/Qwen3-8B", "arch/qwen", "compare/a/b...c/d", "datasets/o/n",
+                 "spaces/o/n", "assets/gone.js", "api/nope", "bad id/x"):
+        assert hub(path) is None, path
+
+
+def test_text_assets_go_out_gzipped_once_per_build(tmp_path):
+    import gzip
+    import os
+
+    from fastapi import FastAPI, Request
+
+    js, font = tmp_path / "a.js", tmp_path / "f.woff2"
+    js.write_text("let x = 1;\n" * 500)
+    font.write_bytes(b"wOF2" + bytes(100))
+    app = FastAPI()
+
+    @app.get("/{name}")
+    def one(name: str, request: Request):
+        return server._static_file(tmp_path / name, request, {"Cache-Control": "public"})
+
+    with TestClient(app) as c:
+        r = c.get("/a.js", headers={"Accept-Encoding": "gzip"})
+        assert r.headers["content-encoding"] == "gzip" and r.headers["vary"] == "Accept-Encoding"
+        assert r.headers["content-type"].startswith("text/javascript") and r.headers["cache-control"] == "public"
+        assert r.text == js.read_text() and int(r.headers["content-length"]) < 200
+        plain = c.get("/a.js", headers={"Accept-Encoding": "identity"})
+        assert "content-encoding" not in plain.headers and plain.text == js.read_text()
+        assert "content-encoding" not in c.get("/f.woff2", headers={"Accept-Encoding": "gzip"}).headers
+        js.write_text("let y = 2;\n")  # a new build under a running server
+        os.utime(js, (1, 1))
+        assert c.get("/a.js", headers={"Accept-Encoding": "gzip"}).text == "let y = 2;\n"
+
+
+@pytest.mark.skipif(not (server._web / "index.html").exists(), reason="the SPA is not built")
+def test_swapping_the_host_opens_the_map(client):
+    r = client.get("/Qwen/Qwen3-8B/tree/main?embed=1", follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) == (307, "/m/Qwen/Qwen3-8B?embed=1")
+    assert client.get("/m/Qwen/Qwen3-8B", follow_redirects=False).status_code == 200
+    assert client.get("/evil.example//x", follow_redirects=False).headers.get("location", "/m/").startswith("/m/")
