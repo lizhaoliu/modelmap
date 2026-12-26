@@ -30,12 +30,12 @@ import torch
 from torch import nn
 
 import transformers
-from huggingface_hub import HfApi, get_safetensors_metadata
+from huggingface_hub import get_safetensors_metadata
 from transformers import AutoConfig, AutoModel
 
 from modelmap import analytics, assemble, collapse, edges, gguf, trace, weights_view
 from modelmap.annotate import annotate, load_plugins
-from modelmap.hubio import is_auth_error, is_rate_limited, with_retries
+from modelmap.hubio import commit_of, is_auth_error, is_rate_limited, repo_files, repo_info, with_retries
 from modelmap.ids import LOCAL_PREFIX, LocalPathError, Source, parse_model_id  # noqa: F401
 from modelmap.schema import SCHEMA_VERSION, Graph, Node
 
@@ -59,7 +59,7 @@ def _list_files(src: Source, revision: str, token: str | None) -> list[str]:
             for f in fs:
                 out.append(f if rel == "." else f"{rel}/{f}")
         return sorted(out)
-    return with_retries(lambda: HfApi(token=token).list_repo_files(src.repo, revision=revision))
+    return repo_files(src.repo, revision, token)
 
 
 def _weights_format(files: list[str]) -> str | None:
@@ -84,11 +84,17 @@ def extract_graph(
     seq_len: int = trace.DEFAULT_SEQ_LEN,
     allow_local: bool = False,
 ) -> Graph:
+    src = parse_model_id(model_id, allow_local=allow_local)
+    graph = _extract(src, revision, token, trust_remote_code, seq_len)
+    graph.revision = revision  # as asked, not the commit it was read at
+    return graph
+
+
+def _extract(src: Source, revision: str, token: str | None, trust_remote_code: bool, seq_len: int) -> Graph:
     notes: list[str] = []
     plugins = load_plugins()
     if plugins:
         notes.append("plugins: " + ", ".join(plugins))
-    src = parse_model_id(model_id, allow_local=allow_local)
 
     # The file listing is a Hub *API* call (rate-limited per IP, and a hosted
     # server shares its egress IP); config.json is a plain file fetch. So list
@@ -109,6 +115,8 @@ def extract_graph(
         if src.variant:
             raise ValueError(f"'{src.repo}' has no GGUF files; ':{src.variant}' selects a GGUF variant")
 
+    if not src.local:  # one state of the repo from here on, and no API call to find out which
+        revision = commit_of(src.repo, revision, token)
     try:
         config = with_retries(
             lambda: AutoConfig.from_pretrained(
@@ -133,6 +141,13 @@ def extract_graph(
                 # missing/private repo, a gated repo, or a rate-limited server
                 # (the server maps 429s to a friendly 503); otherwise the
                 # config error is the story
+                if is_rate_limited(le):
+                    # the listing is an API call, the weights' index is a file: a
+                    # model too new for transformers can still be read from it
+                    try:
+                        return _weights_only(src, revision, token, [*notes, _degrade_note(e)], "safetensors")
+                    except Exception as we:  # no index to read: the limit is the story
+                        raise we if is_auth_error(we) else le
                 if "not found" in str(le).lower() or is_auth_error(le) or "429" in str(le):
                     raise le
                 raise e
@@ -453,7 +468,7 @@ def _quantized_base(src: Source, revision: str, token: str | None) -> str | None
 
 
 def _made_from(src: Source, revision: str, token: str | None, how: tuple[str, ...] = ("quantized", "finetune", "merge")) -> str | None:
-    info = with_retries(lambda: HfApi(token=token).model_info(src.repo, revision=revision))
+    info = repo_info(src.repo, revision, token)
     for relation in how:  # an adapter is not the model it is for
         for tag in info.tags or []:
             if tag.startswith(f"base_model:{relation}:"):
@@ -476,7 +491,8 @@ def _gguf_from_base(src: Source, revision: str, token: str | None, headers, file
         base = None if src.local else _quantized_base(src, revision, token)
         if not base:
             return _described(_descriptions(src, None, files, revision, token), gguf.gguf_nodes(headers), notes)
-        full = with_retries(lambda: AutoConfig.from_pretrained(base, token=token, trust_remote_code=False))
+        full = with_retries(lambda: AutoConfig.from_pretrained(
+            base, revision=commit_of(base, token=token), token=token, trust_remote_code=False))
     except Exception as e:
         # throttled: answer 503 and try again, rather than cache a fallback
         # view for a day because of one bad minute

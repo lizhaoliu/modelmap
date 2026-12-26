@@ -16,10 +16,12 @@ absorbs the short waits in place.
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
+import threading
 import time
-from typing import Callable, Mapping, TypeVar
+from typing import Any, Callable, Mapping, TypeVar
 
 log = logging.getLogger(__name__)
 
@@ -144,6 +146,15 @@ def hub_rate_limit(e: BaseException | None) -> int | None:
     return None
 
 
+def rate_limited_url(e: BaseException | None) -> str | None:
+    """"GET https://…" of the request the Hub refused, when the chain tells."""
+    for cur in _chain(e):
+        m = re.search(r"rate-limiting ((?:GET|HEAD|POST) \S+?)(?:;|$|\s)", str(cur))
+        if m:
+            return m.group(1)
+    return None
+
+
 def retry_after_seconds(headers: Mapping[str, str]) -> int | None:
     """How long a 429 asks us to wait: `Retry-After` in its delay-seconds
     form, else the IETF `ratelimit` header's reset; None when neither is
@@ -210,6 +221,74 @@ def _rate_limit_wait(e: BaseException) -> float | None:
     wait = hub_rate_limit(e)
     wait = float(wait) if wait is not None else 5.0
     return wait if wait <= MAX_RATE_LIMIT_WAIT_S else None
+
+
+@functools.lru_cache(maxsize=1)
+def fail_fast_once() -> None:
+    """`fail_fast_on_hub_429` for the server's own process, on its first Hub
+    call: importing huggingface_hub at startup would slow every cold start,
+    and installing the hook again would drop the open connections."""
+    fail_fast_on_hub_429()
+
+
+# ------------------------------------------------- asking the Hub for less
+#
+# The Hub counts requests per five minutes in classes: 500 API calls and 3,000
+# file requests for an anonymous IP, which a hosted server shares with
+# strangers. So a file request is preferred to an API call wherever it says
+# the same, and what one API call answered is not asked again.
+
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+_INFO_TTL_S = 120.0
+_infos: dict[tuple, tuple[float, Any]] = {}
+_infos_lock = threading.Lock()
+
+
+def repo_info(repo: str, revision: str = "main", token: str | None = None):
+    """The Hub's record of a repo: files with sizes, tags, commit. One API
+    call, kept for the length of an extraction, which needs it up to four times."""
+    from huggingface_hub import HfApi
+
+    key = (repo, revision, token)
+    with _infos_lock:
+        hit = _infos.get(key)
+    if hit and time.monotonic() - hit[0] < _INFO_TTL_S:
+        return hit[1]
+    info = with_retries(lambda: HfApi(token=token).model_info(repo, revision=revision, files_metadata=True))
+    with _infos_lock:
+        while len(_infos) >= 8:
+            _infos.pop(next(iter(_infos)))
+        _infos[key] = (time.monotonic(), info)
+        if getattr(info, "sha", None):  # the same record under the name the rest of the extraction uses
+            _infos[(repo, info.sha, token)] = _infos[key]
+    return info
+
+
+def repo_files(repo: str, revision: str = "main", token: str | None = None) -> list[str]:
+    return [s.rfilename for s in repo_info(repo, revision, token).siblings or []]
+
+
+def commit_of(repo: str, revision: str = "main", token: str | None = None) -> str:
+    """The commit `revision` points to, read off a file request: every answer
+    about a file names it, "no such file" included. transformers asks the API
+    for it on each load unless it is given one. Best effort: whatever goes
+    wrong here, the load itself will say it better."""
+    if _COMMIT.fullmatch(revision):
+        return revision
+    with _infos_lock:
+        hit = _infos.get((repo, revision, token))
+    if hit and getattr(hit[1], "sha", None):
+        return hit[1].sha
+    try:
+        from huggingface_hub import get_hf_file_metadata, hf_hub_url
+
+        try:
+            sha = get_hf_file_metadata(hf_hub_url(repo, "config.json", revision=revision), token=token).commit_hash
+        except Exception as e:
+            sha = getattr(getattr(e, "response", None), "headers", {}).get("x-repo-commit")
+        return sha if sha and _COMMIT.fullmatch(sha) else revision
+    except Exception:
+        return revision
 
 
 def with_retries(fn: Callable[[], T], attempts: int = 3, base_delay: float = 0.5) -> T:

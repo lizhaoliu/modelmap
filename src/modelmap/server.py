@@ -41,7 +41,9 @@ from modelmap.analytics import (
     estimate_throughput, plan_serving, plan_training, summarize,
 )
 from modelmap.gallery import CLASSICS, trending, trending_ids
-from modelmap.hubio import HubRateLimited, explicit_tokens_only, hub_rate_limit, is_auth_error, is_rate_limited
+from modelmap.hubio import (
+    HubRateLimited, explicit_tokens_only, fail_fast_once, hub_rate_limit, is_auth_error, is_rate_limited, rate_limited_url,
+)
 from modelmap.ids import is_local, normalize_model_id, parse_model_id, valid_hub_id
 from modelmap.ratelimit import RateLimiter
 from modelmap.schema import SCHEMA_VERSION
@@ -142,6 +144,9 @@ def _worker_init(mem_mb: int) -> None:
     faulthandler.enable(file=sys.stderr)  # a native crash names its line in the logs
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+    # the only files fetched here are small JSON; through Xet each would cost
+    # an extra API call for a storage token
+    os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
     os.environ.setdefault("OMP_NUM_THREADS", "1")
     logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -190,7 +195,7 @@ def _extract_job(
         if is_rate_limited(e) and not isinstance(e, HubRateLimited):
             wait = hub_rate_limit(e)
             raise HubRateLimited(
-                "429 Too Many Requests: the Hub is rate-limiting this server"
+                f"429 Too Many Requests: the Hub is rate-limiting {rate_limited_url(e) or 'this server'}"
                 + (f"; retry after {wait} seconds" if wait else "")
             ) from None
         # exceptions reach the parent by pickling; one that can't round-trip
@@ -350,6 +355,9 @@ def _run_extraction(
         low = msg.lower()
         if is_rate_limited(e):
             wait = hub_rate_limit(e) or 60
+            # the Hub counts API calls and file requests apart: which quota ran
+            # out decides what would help
+            log.warning("rate-limited extracting %s: %s", model_id, " ".join(msg.split())[:300])
             raise HTTPException(
                 503,
                 f"the Hugging Face Hub is rate-limiting this server's requests right now (shared IP); "
@@ -783,6 +791,7 @@ def sitemap(request: Request):
 
 @app.get("/api/gallery")
 def gallery():
+    fail_fast_once()
     """Trending on the Hub right now (ungated transformers repos, deduped,
     refreshed hourly) plus the classics; each with its cache status."""
     return {"trending": _with_cache(trending()), "classics": _with_cache(CLASSICS)}
@@ -792,6 +801,7 @@ def gallery():
 # Hub API calls, and a rate-limited Hub degrades to stale results, not a 500
 _search_cache: dict[tuple[str, int], tuple[float, list]] = {}
 _search_lock = threading.Lock()
+_search_paused_until = 0.0
 _SEARCH_TTL_S = 300
 _SEARCH_CACHE_MAX = 4096
 
@@ -809,22 +819,33 @@ def search(
         hit = _search_cache.get(key)
     if hit and now - hit[0] < _SEARCH_TTL_S:
         return hit[1]
-    from huggingface_hub import HfApi
 
-    from modelmap.hubio import with_retries
-
-    try:
-        models = with_retries(
-            lambda: list(HfApi(token=settings.hf_token).list_models(search=q, limit=limit, sort="downloads"))
-        )
-    except Exception as e:
+    def busy(wait: float) -> list:
         if hit is not None:  # stale beats nothing
             return hit[1]
-        if "429" in str(e):
-            raise HTTPException(
-                503, "the Hugging Face Hub is rate-limiting search right now; try again shortly",
-                headers={"Retry-After": "30"},
-            )
+        raise HTTPException(
+            503, "the Hugging Face Hub is rate-limiting search right now; try again shortly",
+            headers={"Retry-After": str(int(wait) + 1)},
+        )
+
+    global _search_paused_until
+    if now < _search_paused_until:  # the Hub said how long to stay away
+        return busy(_search_paused_until - now)
+    from huggingface_hub import HfApi
+
+    # Someone is typing: an answer now, whatever it is. huggingface_hub sleeps
+    # out a 429 inside the call, which kept one search in six waiting for more
+    # than a minute.
+    fail_fast_once()
+    try:
+        models = list(HfApi(token=settings.hf_token).list_models(search=q, limit=limit, sort="downloads"))
+    except Exception as e:
+        if is_rate_limited(e):
+            wait = hub_rate_limit(e) or 30
+            _search_paused_until = now + wait
+            return busy(wait)
+        if hit is not None:
+            return hit[1]
         raise HTTPException(502, "Hub search is unavailable right now; try again shortly")
     out = [
         {"id": m.id, "downloads": m.downloads, "likes": m.likes, "pipeline_tag": m.pipeline_tag}

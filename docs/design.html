@@ -416,6 +416,7 @@ footer {
     <li><a href="#m22"><span class="no">32</span>M22 · Plain modules, one door</a></li>
     <li><a href="#m23"><span class="no">33</span>M23 · A replay you can follow</a></li>
     <li><a href="#m24"><span class="no">34</span>M24 · Whoever can build it</a></li>
+    <li><a href="#m25"><span class="no">35</span>M25 · Nobody waits for a limit</a></li>
   </ul>
 </section>
 
@@ -1345,8 +1346,23 @@ footer {
   <p class="accept">accepts when <b>the model that was reported opens as one connected map, a pipeline reads from prompt to pixels without a word about tokens, and the traces of 24 language models are unchanged step for step</b>.</p>
 </section>
 
+<section id="m25">
+  <span class="eyebrow"><span class="no">35</span> M25 · Nobody waits for a limit</span>
+  <h2>A quarter of the searches were refused, for traffic that was not ours</h2>
+  <p>The Hub counts requests per address and five minutes: 500 API calls, 3,000 file requests. A Cloud Run service shares its address with strangers. Over two weeks 693 of 2,762 searches came back 429, with a median of six requests of our own in the five minutes before. huggingface_hub then slept out the limit inside the call: one search in six took more than a minute, and the landing page's trending list up to 284 s.</p>
+  <ul>
+    <li><strong>The visitor's browser searches.</strong> The Hub allows it (CORS), and each visitor has a whole quota. No cookies, referrer or token go along. Where the Hub is blocked or refuses, the server searches as before; on its owner's machine it always does, since it may be logged in and know private repos.</li>
+    <li><strong>An answer now, whatever it is.</strong> The server's own calls fail on the first 429 and stay away for as long as the Hub said. The search box tells "no answer" from "no match", and says that a full id still works.</li>
+    <li><strong>File requests before API calls.</strong> Every answer about a file names the commit, which transformers otherwise asks the API for on each load. One API call now gives files, sizes, tags and commit, where up to four did. Ten models of every kind: 27 API calls → 9, and none for an ordinary language model.</li>
+    <li><strong>The index is enough.</strong> A model too new for transformers needed a file listing to become a weights view. When the listing is refused, its safetensors index still gives one. DeepSeek-V4.1-Flash had been turned away 33 times.</li>
+    <li><strong>A message can be closed.</strong> "Could not load this model" had no ×, did not leave, and on a failed link hid the landing page with its search box. It closes with × or Esc, leaves after 12 s when there is a map behind it (not while someone is reading it), and the search box stays.</li>
+  </ul>
+  <p>What this cannot fix: GGUF repos and pipelines need one API call each, and file requests are refused at times too: models that need no API call at all were also turned away. Which quota ran out is now in the log. Only <code>MODELMAP_HF_TOKEN</code> gives the server a quota of its own.</p>
+  <p class="accept">accepts when <b>no search waits for a limit, an ordinary language model maps with the API refusing everything, and every message can be closed on a desktop and on a phone</b>.</p>
+</section>
+
 <footer>
-  modelmap · design doc v1.11 · M1–M24 shipped
+  modelmap · design doc v1.12 · M1–M25 shipped
 </footer>
 
 </div>

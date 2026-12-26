@@ -352,7 +352,8 @@ def test_search_caches_and_serves_stale_on_hub_429(client, monkeypatch):
         raise RuntimeError("429 Client Error: Too Many Requests for url https://huggingface.co/api/models")
 
     monkeypatch.setattr(HfApi, "list_models", rate_limited)
-    monkeypatch.setattr("modelmap.hubio.time.sleep", lambda _: None)
+    monkeypatch.setattr("modelmap.hubio.time.sleep", lambda s: pytest.fail("someone is typing: never wait"))
+    monkeypatch.setattr(server, "_search_paused_until", 0.0)
     server._search_cache[("qwen", 10)] = (0.0, [{"id": "stale"}])  # expired entry
     r = client.get("/api/search?q=qwen")
     assert r.status_code == 200 and r.json() == [{"id": "stale"}]
@@ -361,6 +362,12 @@ def test_search_caches_and_serves_stale_on_hub_429(client, monkeypatch):
     assert r.status_code == 503
     assert "rate-limiting" in r.json()["detail"]
     assert r.headers.get("retry-after")
+    # and the Hub is left alone until it said we may come back
+    monkeypatch.setattr(HfApi, "list_models", lambda self, **kw: pytest.fail("asked again too soon"))
+    assert client.get("/api/search?q=another").status_code == 503
+    monkeypatch.setattr(server, "_search_paused_until", 0.0)
+    monkeypatch.setattr(HfApi, "list_models", fake_list_models)
+    assert client.get("/api/search?q=another").status_code == 200
 
 
 _GATED_401 = (

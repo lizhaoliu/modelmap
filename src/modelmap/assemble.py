@@ -26,7 +26,7 @@ import torch
 from torch import nn
 
 from modelmap import trace
-from modelmap.hubio import is_auth_error, is_rate_limited, with_retries
+from modelmap.hubio import is_auth_error, is_rate_limited, repo_info, with_retries
 from modelmap.ids import Source
 from modelmap.schema import TraceStep
 
@@ -331,9 +331,8 @@ def _by_public_name(base: Source, token: str | None):
     defaults for that pipeline's denoiser are tried in its place; as with any
     other candidate, the file has the last word."""
     import diffusers
-    from huggingface_hub import HfApi
 
-    info = with_retries(lambda: HfApi(token=token).model_info(base.repo))
+    info = repo_info(base.repo, token=token)
     said = (info.config or {}).get("diffusers") if isinstance(info.config, dict) else None
     name = said.get("_class_name") if isinstance(said, dict) else None
     pipe = getattr(diffusers, name, None) if isinstance(name, str) else None

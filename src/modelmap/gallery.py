@@ -13,6 +13,8 @@ import re
 import threading
 import time
 
+from modelmap.hubio import hub_rate_limit
+
 log = logging.getLogger(__name__)
 
 CLASSICS: list[dict[str, str]] = [
@@ -41,7 +43,8 @@ _TAGS_OK = {
     "feature-extraction", "sentence-similarity", "any-to-any", "video-text-to-text",
 }
 
-_cache: dict[str, object] = {"ts": 0.0, "items": []}
+_cache: dict[str, object] = {"ts": 0.0, "items": [], "retry_at": 0.0}
+_PAUSE_S = 60.0  # after a failed fetch: the landing page does not ask again on every visit
 _lock = threading.Lock()
 
 
@@ -91,13 +94,16 @@ def _fetch() -> list[dict]:
 def trending(force: bool = False) -> list[dict]:
     with _lock:
         fresh = time.time() - float(_cache["ts"]) < _TTL_S
-        if fresh and not force:
+        if not force and (fresh or time.time() < float(_cache["retry_at"])):
             return list(_cache["items"])  # type: ignore[arg-type]
+        if _cache["items"]:  # visitors arriving while this one asks get the last list
+            _cache["retry_at"] = time.time() + _PAUSE_S
     try:
         items = _fetch()
     except Exception as e:  # Hub hiccup: serve the stale list rather than nothing
         log.warning("trending fetch failed: %s", e)
         with _lock:
+            _cache["retry_at"] = time.time() + max(_PAUSE_S, hub_rate_limit(e) or 0)
             return list(_cache["items"])  # type: ignore[arg-type]
     with _lock:
         _cache["ts"] = time.time()
