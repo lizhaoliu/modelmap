@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { ReactFlowProvider } from '@xyflow/react'
 import { Canvas } from './components/Canvas'
 import { CompareView } from './components/CompareView'
+import { ErrorNote } from './components/ErrorNote'
 import { Inspector } from './components/Inspector'
 import { Landing } from './components/Landing'
 import { LiveBar } from './components/LiveBar'
@@ -83,6 +84,7 @@ export default function App() {
   const errorModel = useStore((s) => s.errorModel)
   const toast = useStore((s) => s.toast)
   const loadModel = useStore((s) => s.loadModel)
+  const clearError = useStore((s) => s.clearError)
   const [compare, setCompare] = useState<[string, string] | null>(() => urlCompare())
   const [zoo, setZoo] = useState(() => urlZoo())
   const embed = isEmbed()
@@ -155,12 +157,14 @@ export default function App() {
     }
     void boot()
     const onPop = () => {
+      clearError({ keepUrl: true }) // it was about the page just left
       setCompare(urlCompare())
       setZoo(urlZoo())
       const id = urlModel()
       if (id && id !== useStore.getState().doc?.model_id) void loadModel(id, { push: false })
     }
     const onNav = () => {
+      clearError({ keepUrl: true })
       setCompare(urlCompare())
       setZoo(urlZoo())
     }
@@ -204,7 +208,7 @@ export default function App() {
               )}
             </>
           ) : (
-            !loading && !error && <Landing />
+            !loading && !(embed && error) && <Landing />
           )}
           {loading && <LoadingOverlay modelId={loading} />}
           {toast && (
@@ -218,15 +222,13 @@ export default function App() {
             </div>
           )}
           {error && (
-            <div className="mm-error" role="alert">
-              <strong>Could not load this model.</strong>
-              <p>{error}</p>
+            <ErrorNote title="Could not load this model." text={error} onClose={clearError} fades={!!doc || !!zoo}>
               {errorModel && (
                 <button className="mm-btn mm-error-retry" onClick={() => void loadModel(errorModel)}>
                   try again
                 </button>
               )}
-            </div>
+            </ErrorNote>
           )}
         </div>
       </div>
