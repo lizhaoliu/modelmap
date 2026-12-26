@@ -80,7 +80,13 @@ Extraction handles **attacker-chosen input** (any public repo id), so:
   huggingface_hub client hook that raises instead of sleeping out the Hub's `Retry-After`
   (45–281 s observed from Cloud Run's shared egress — longer than `MODELMAP_TIMEOUT`, so the
   visitor would otherwise get a 504 for a two-second model). Waits of ≤ 20 s are absorbed in
-  place. Only `MODELMAP_HF_TOKEN` lowers how often the Hub says 429 in the first place.
+  place. The log line `rate-limited extracting <model>: … GET <url>` says which quota ran out: `/api/…` is
+  the small one (500 per 5 min and IP), `/resolve/…` the large one (3,000). Only `MODELMAP_HF_TOKEN` gives
+  the server a quota of its own.
+- Search does not go through the server on a hosted site: the visitor's browser asks huggingface.co, which
+  sees their address and what they typed (no cookies, referrer or token). `/api/search` is the fallback, and
+  what a loopback server and API clients use. A `Content-Security-Policy` in front of modelmap needs
+  `connect-src 'self' https://huggingface.co https://*.hf.co`.
 
 What this is *not*: a syscall sandbox. The trust boundary is "transformers' own model
 classes instantiated from a config dict"; if you need stronger isolation, run the worker

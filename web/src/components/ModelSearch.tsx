@@ -7,6 +7,7 @@ export function ModelSearch({ big = false, onPick, placeholder }: { big?: boolea
   const loadModel = useStore((s) => s.loadModel)
   const [q, setQ] = useState('')
   const [hits, setHits] = useState<SearchHit[]>([])
+  const [busy, setBusy] = useState(false) // no answer, as opposed to no match
   const [open, setOpen] = useState(false)
   const [hi, setHi] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -15,15 +16,22 @@ export function ModelSearch({ big = false, onPick, placeholder }: { big?: boolea
   useEffect(() => {
     if (q.trim().length < 2) {
       setHits([])
+      setBusy(false)
       return
     }
+    const ctl = new AbortController() // an answer to what was typed before must not replace a later one
     const t = setTimeout(async () => {
-      const res = await searchModels(q.trim())
-      setHits(res)
+      const res = await searchModels(q.trim(), 8, ctl.signal).catch(() => null)
+      if (ctl.signal.aborted) return
+      setHits(res ?? [])
+      setBusy(res === null)
       setHi(0)
       setOpen(true)
     }, 250)
-    return () => clearTimeout(t)
+    return () => {
+      clearTimeout(t)
+      ctl.abort()
+    }
   }, [q])
 
   // ⌘K / Ctrl-K focuses whichever search is mounted
@@ -79,11 +87,16 @@ export function ModelSearch({ big = false, onPick, placeholder }: { big?: boolea
         placeholder={placeholder ?? (big ? 'Search Hugging Face models — try "qwen3"' : 'Search')}
         spellCheck={false}
         onChange={(e) => setQ(e.target.value)}
-        onFocus={() => hits.length && setOpen(true)}
+        onFocus={() => (hits.length || busy) && setOpen(true)}
         onKeyDown={onKeyDown}
         aria-label="Search Hugging Face models"
       />
       {!big && <kbd className="mm-kbd-hint">⌘K</kbd>}
+      {open && busy && (
+        <p className="mm-search-results mm-search-busy" role="status">
+          Hugging Face search isn’t answering right now. Try again in a minute, or type the full id (<code>owner/name</code>) and press Enter.
+        </p>
+      )}
       {open && hits.length > 0 && (
         <ul className="mm-search-results" role="listbox">
           {hits.map((h, i) => (

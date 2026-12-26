@@ -63,10 +63,47 @@ export interface SearchHit {
   pipeline_tag: string | null
 }
 
-export async function searchModels(q: string, limit = 8): Promise<SearchHit[]> {
-  const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}`)
-  if (!res.ok) return []
-  return res.json()
+/** `null`: the Hub is turning searches away right now, which is not the same
+ *  as finding nothing. */
+export type SearchResult = SearchHit[] | null
+
+const HUB_SEARCH_TIMEOUT_MS = 4000
+let hubReachable = true
+
+/** On its owner's machine the server searches: it may be logged in to the Hub
+ *  and know private repos. */
+export const searchesFromBrowser = (host = location.hostname) =>
+  !/^(localhost|127(\.\d+){3}|\[::1\]|0\.0\.0\.0)$/.test(host)
+
+/** Ask the Hub from here. Its limits are per address, and a hosted server
+ *  shares one with strangers: a quarter of its searches were refused. A
+ *  visitor's own address has the whole quota to itself. No cookies, no
+ *  referrer, no token go along. */
+async function searchHub(q: string, limit: number, signal?: AbortSignal): Promise<SearchHit[] | null> {
+  const timeout = AbortSignal.timeout(HUB_SEARCH_TIMEOUT_MS)
+  const res = await fetch(
+    `https://huggingface.co/api/models?search=${encodeURIComponent(q)}&sort=downloads&limit=${limit}`,
+    { credentials: 'omit', referrerPolicy: 'no-referrer', signal: signal ? AbortSignal.any([signal, timeout]) : timeout },
+  )
+  if (!res.ok) return null
+  const found = (await res.json()) as Partial<SearchHit>[]
+  return found.filter((m) => typeof m.id === 'string').map((m) => ({
+    id: m.id!, downloads: m.downloads ?? null, likes: m.likes ?? null, pipeline_tag: m.pipeline_tag ?? null,
+  }))
+}
+
+export async function searchModels(q: string, limit = 8, signal?: AbortSignal, host?: string): Promise<SearchResult> {
+  if (hubReachable && searchesFromBrowser(host)) {
+    try {
+      const found = await searchHub(q, limit, signal)
+      if (found) return found
+    } catch (e) {
+      if (signal?.aborted) throw e
+      hubReachable = false // a network that blocks the Hub: the server asks from now on
+    }
+  }
+  const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}`, { signal })
+  return res.ok ? res.json() : null
 }
 
 export interface GalleryEntry {

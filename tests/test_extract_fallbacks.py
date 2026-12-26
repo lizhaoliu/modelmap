@@ -76,8 +76,8 @@ def test_weights_view_propagates_gated_headers(monkeypatch):
         lambda *a, **k: (_ for _ in ()).throw(ValueError("not a safetensors repo")),
     )
     monkeypatch.setattr(
-        weights_view.HfApi, "list_repo_files",
-        lambda self, *a, **k: ["transformer/model.safetensors"],
+        weights_view, "repo_files",
+        lambda *a, **k: ["transformer/model.safetensors"],
     )
     monkeypatch.setattr(
         weights_view, "parse_safetensors_file_metadata",
@@ -104,8 +104,8 @@ def test_subfolder_files_join_the_root_index(monkeypatch):
     })
     monkeypatch.setattr(weights_view, "get_safetensors_metadata", lambda *a, **k: root)
     monkeypatch.setattr(
-        weights_view.HfApi, "list_repo_files",
-        lambda self, *a, **k: ["model-00001-of-00001.safetensors", "audio_tokenizer/model.safetensors", "README.md"],
+        weights_view, "repo_files",
+        lambda *a, **k: ["model-00001-of-00001.safetensors", "audio_tokenizer/model.safetensors", "README.md"],
     )
     monkeypatch.setattr(
         weights_view, "parse_safetensors_file_metadata",
@@ -123,8 +123,8 @@ def test_listing_hiccup_keeps_the_indexed_tensors(monkeypatch):
     })
     monkeypatch.setattr(weights_view, "get_safetensors_metadata", lambda *a, **k: root)
     monkeypatch.setattr(
-        weights_view.HfApi, "list_repo_files",
-        lambda self, *a, **k: (_ for _ in ()).throw(TimeoutError("hub timeout")),
+        weights_view, "repo_files",
+        lambda *a, **k: (_ for _ in ()).throw(TimeoutError("hub timeout")),
     )
     monkeypatch.setattr("modelmap.hubio.time.sleep", lambda _: None)
     tensors = weights_view._collect_tensors("o/m", "main", None, [])
@@ -139,8 +139,8 @@ def test_colliding_variant_files_are_noted(monkeypatch):
         lambda *a, **k: (_ for _ in ()).throw(ValueError("no root index")),
     )
     monkeypatch.setattr(
-        weights_view.HfApi, "list_repo_files",
-        lambda self, *a, **k: ["t/model-bf16.safetensors", "t/model-int8.safetensors"],
+        weights_view, "repo_files",
+        lambda *a, **k: ["t/model-bf16.safetensors", "t/model-int8.safetensors"],
     )
     monkeypatch.setattr(
         weights_view, "parse_safetensors_file_metadata",
@@ -190,6 +190,11 @@ def test_rate_limited_listing_surfaces_the_rate_limit(monkeypatch):
         extract, "_list_files",
         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("429 Too Many Requests: rate limit; retry after 3600")),
     )
+    monkeypatch.setattr(  # and there is no index to fall back on
+        weights_view, "get_safetensors_metadata",
+        lambda *a, **k: (_ for _ in ()).throw(ValueError("not a safetensors repo")),
+    )
+    monkeypatch.setattr(weights_view, "repo_files", lambda *a, **k: ["README.md"])
     with pytest.raises(RuntimeError, match="429"):
         extract_graph("o/limited")
 

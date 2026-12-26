@@ -13,10 +13,10 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Iterable
 
-from huggingface_hub import HfApi, get_safetensors_metadata, parse_safetensors_file_metadata
+from huggingface_hub import get_safetensors_metadata, parse_safetensors_file_metadata
 
 from modelmap import collapse
-from modelmap.hubio import is_auth_error, with_retries
+from modelmap.hubio import is_auth_error, repo_files, repo_info, with_retries
 from modelmap.schema import SCHEMA_VERSION, Edge, Graph, Node
 
 MAX_FILES = 300
@@ -45,9 +45,7 @@ def _collect_tensors(model_id: str, revision: str, token: str | None, notes: lis
             raise
 
     try:
-        listing = with_retries(
-            lambda: HfApi(token=token).list_repo_files(model_id, revision=revision)
-        )
+        listing = repo_files(model_id, revision, token)
     except Exception as e:
         if not tensors or is_auth_error(e):
             raise
@@ -125,8 +123,7 @@ def file_sets(src, files: list[str], revision: str, token: str | None) -> list[l
     if src.local:
         size = {f: os.path.getsize(src.repo if os.path.isfile(src.repo) else os.path.join(src.repo, f)) for f in here}
     else:
-        info = with_retries(lambda: HfApi(token=token).model_info(src.repo, revision=revision, files_metadata=True))
-        size = {s.rfilename: s.size or 0 for s in info.siblings or []}
+        size = {s.rfilename: s.size or 0 for s in repo_info(src.repo, revision, token).siblings or []}
     sets: dict[str, list[str]] = defaultdict(list)
     for f in here:
         sets[_SHARD.sub("", f)].append(f)
