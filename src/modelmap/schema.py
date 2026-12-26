@@ -6,6 +6,7 @@ Python extractor and the web client; bump SCHEMA_VERSION on breaking changes.
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -86,6 +87,22 @@ class Graph:
     # "connects", "draws" (removes noise, step by step), "decodes" (into
     # pixels), "sounds" (into a waveform), "other". Empty for everything else.
     parts: list[dict[str, Any]] = field(default_factory=list)
+    # a weights view whose tensors settle the main path (spine.py): the module
+    # ids of [token table, layers, last norm, scores], the last two if present
+    path: list[str] = field(default_factory=list)
 
     def to_json_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return finite(asdict(self))
+
+
+def finite(v: Any) -> Any:
+    """Infinity and NaN are not JSON: Python writes them anyway and reads them
+    back, and every browser refuses the whole document. Configs do hold them
+    (NemotronH: time_step_limit = [0, inf]), so they travel as words."""
+    if isinstance(v, float) and not math.isfinite(v):
+        return "NaN" if v != v else "Infinity" if v > 0 else "-Infinity"
+    if isinstance(v, dict):
+        return {k: finite(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [finite(x) for x in v]
+    return v

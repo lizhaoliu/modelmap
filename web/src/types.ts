@@ -72,6 +72,9 @@ export interface GraphDoc {
   variants?: string[]
   /** the parts of a generator, in the order they run; empty for other models */
   parts?: Part[]
+  /** a map without the model's code whose files settle the main path: the ids of
+   *  [token table, layers, last norm, scores], the last two if present */
+  path?: string[]
 }
 
 /** Precomputed lookups for one loaded document. */

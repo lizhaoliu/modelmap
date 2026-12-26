@@ -30,8 +30,9 @@ export const STACK = /(^|\.)(layers|h|blocks?|layer|(?!up_|down_|mid_)\w+_blocks
 
 /** What the text layers are made of: how many hold experts, and how many keep
  *  a running state in place of attention over every past token. */
-function layerMix(doc: GraphDoc, index: GraphIndex): { layers: number; moe: number; linear: number } {
-  const mix = { layers: 0, moe: 0, linear: 0 }
+function layerMix(doc: GraphDoc, index: GraphIndex): { layers: number; moe: number; linear: number; attn: number; mlp: number; oneJob: boolean } {
+  const mix = { layers: 0, moe: 0, linear: 0, attn: 0, mlp: 0, oneJob: false }
+  let two = 0 // layers that both look around and work on each token by itself
   const has = (n: GNode, test: (n: GNode) => boolean): boolean =>
     test(n) || (index.children.get(n.id) ?? []).some((k) => has(k, test))
   for (const parent of new Set(doc.repeats.map((r) => r.parent))) {
@@ -40,10 +41,19 @@ function layerMix(doc: GraphDoc, index: GraphIndex): { layers: number; moe: numb
     for (const layer of index.children.get(parent) ?? []) {
       const n = index.repeatByRep.get(layer.id)?.count ?? 1
       mix.layers += n
-      if (has(layer, (k) => k.kind === 'moe')) mix.moe += n
-      if (has(layer, (k) => LINEAR_ATTN.test(k.cls))) mix.linear += n
+      const moe = has(layer, (k) => k.kind === 'moe')
+      const linear = has(layer, (k) => LINEAR_ATTN.test(k.cls))
+      const attn = !linear && has(layer, (k) => k.kind === 'attention')
+      const mlp = !moe && has(layer, (k) => k.kind === 'mlp')
+      if (moe) mix.moe += n
+      if (linear) mix.linear += n
+      if (attn) mix.attn += n
+      if (mlp) mix.mlp += n
+      if ((linear || attn) && !index.children.get(layer.id)!.every((k) => k.kind === 'norm' || has(k, (x) => x.kind === 'attention' || LINEAR_ATTN.test(x.cls)))) two += n
     }
   }
+  // NemotronH: a layer is a summary, or attention, or experts, never two of them
+  mix.oneJob = !two && mix.moe + mix.mlp > 0 && mix.linear + mix.attn > 0 && mix.linear + mix.attn + mix.moe + mix.mlp === mix.layers
   return mix
 }
 
@@ -64,11 +74,31 @@ function drawingLayers(doc: GraphDoc, index: GraphIndex): { layers: number; desi
   return { layers, design }
 }
 
+/** Without the model's code: the main path, when the files settle one (doc.path). */
+function explainPath(doc: GraphDoc, index: GraphIndex): string[] {
+  const [entry, stack, ...rest] = doc.path ?? []
+  if (!stack) return ['This model’s code isn’t available here, so the map shows the tensors it stores, not how they work together.']
+  const layers = (index.children.get(stack) ?? []).reduce((s, k) => s + (index.repeatByRep.get(k.id)?.count ?? 1), 0)
+  const vocab = index.byId.get(entry)?.weight_shapes?.weight?.[0]
+  const scores = rest.some((id) => index.byId.get(id)?.kind === 'head') && vocab
+  return [
+    ...(picturesJoin(doc) ? ['Images are cut into pieces and turned into tokens that join the text.'] : []),
+    `Text goes in as tokens and passes through ${layers} layers${scores ? `. It comes out as a score for each of the ${vocab.toLocaleString('en-US')} tokens the model knows` : ''}.`,
+    'This model’s code isn’t available here: the map shows what each layer holds, not how it works inside.',
+  ]
+}
+
+/** something besides the text's own table leads into the layers */
+export const picturesJoin = (doc: GraphDoc): boolean => {
+  const [entry, stack] = doc.path ?? []
+  const holds = (id: string, m?: string) => m === id || !!m?.startsWith(`${id}.`)
+  return !!stack && doc.edges.some((e) => holds(e.dst, stack) && !holds(e.src, entry))
+}
+
 /** The model in two to four plain sentences. Says only what the config and the
  *  module tree show; a model nobody can instantiate gets told as much. */
 export function explain(doc: GraphDoc, index: GraphIndex, rep: CostReport): string[] {
-  if (doc.fidelity === 'weights')
-    return ['This model’s code isn’t available here, so the map shows the tensors it stores, not how they work together.']
+  if (doc.fidelity === 'weights') return explainPath(doc, index)
   if (drawn(doc)) {
     const { layers, design } = drawingLayers(doc, index)
     const said = design && describe(design, doc, index).what
@@ -78,7 +108,8 @@ export function explain(doc: GraphDoc, index: GraphIndex, rep: CostReport): stri
   const c = textConfig(doc)
   const arch = doc.architecture ?? ''
   const text = doc.nodes.filter((n) => !VISION.test(n.id))
-  const layers = num(c, 'num_hidden_layers', 'n_layer', 'n_layers', 'num_layers')
+  const mix = layerMix(doc, index)
+  const layers = num(c, 'num_hidden_layers', 'n_layer', 'n_layers', 'num_layers') ?? (mix.oneJob ? mix.layers : undefined)
   const sameDesign = doc.repeats.some((r) => r.count === layers && !VISION.test(r.parent))
   const through = layers ? `${layers} layers${sameDesign ? ' of the same design' : ''}` : 'its layers'
   const speech = /whisper|speech|asr|transcribe/i.test(arch) || num(c, 'num_mel_bins') != null
@@ -106,8 +137,15 @@ export function explain(doc: GraphDoc, index: GraphIndex, rep: CostReport): stri
 
   const experts = num(c, 'num_experts', 'n_routed_experts', 'num_local_experts')
   const topk = num(c, 'num_experts_per_tok', 'moe_top_k', 'num_experts_per_token')
-  const mix = layerMix(doc, index)
-  if (looks && text.some((n) => n.kind === 'attention')) {
+  if (looks && mix.oneJob) {
+    out.push([
+      'Each layer does one thing.',
+      mix.attn ? `In ${mix.attn}, a token ${looks} (attention).` : '',
+      mix.linear ? `${mix.linear} keep a running summary of the text${mix.attn ? ' instead' : ''}, which keeps long texts cheap.` : '',
+      mix.moe ? `In ${mix.moe}, a token is sent to ${experts && topk ? `${topk} of ${experts}` : 'a few'} specialists (experts).` : '',
+      mix.mlp ? `In ${mix.mlp}, it is worked on by itself (MLP).` : '',
+    ].filter(Boolean).join(' '))
+  } else if (looks && text.some((n) => n.kind === 'attention')) {
     const alone = 'is worked on by itself (MLP)'
     const partly = mix.moe > 0 && mix.moe < mix.layers
     const then = !experts || !topk ? alone
@@ -118,7 +156,7 @@ export function explain(doc: GraphDoc, index: GraphIndex, rep: CostReport): stri
     const active = fmtParams(Number(rep.root.activeParams.toPrecision(2))).replace(/\.0+(?=\D)/, '')
     out.push(`So of its ${fmtParams(doc.params_total)} parameters, about ${active} work on any one token.`)
   }
-  if (mix.linear > 0 && mix.linear < mix.layers)
+  if (!mix.oneJob && mix.linear > 0 && mix.linear < mix.layers)
     out.push(`${mix.linear} of the ${mix.layers} layers keep a running summary instead of every past token, which keeps long texts cheap.`)
   return out
 }

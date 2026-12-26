@@ -417,6 +417,7 @@ footer {
     <li><a href="#m23"><span class="no">33</span>M23 · A replay you can follow</a></li>
     <li><a href="#m24"><span class="no">34</span>M24 · Whoever can build it</a></li>
     <li><a href="#m25"><span class="no">35</span>M25 · Nobody waits for a limit</a></li>
+    <li><a href="#m26"><span class="no">36</span>M26 · A path without the code</a></li>
   </ul>
 </section>
 
@@ -1361,8 +1362,23 @@ footer {
   <p class="accept">accepts when <b>no search waits for a limit, an ordinary language model maps with the API refusing everything, and every message can be closed on a desktop and on a phone</b>.</p>
 </section>
 
+<section id="m26">
+  <span class="eyebrow"><span class="no">36</span> M26 · A path without the code</span>
+  <h2>"Messed up?"</h2>
+  <p>A visitor clicked two of the four most popular models of the day. One, too new for transformers, was fifteen layers and ten loose boxes under a sentence saying that nothing is known about their order. The other did not open at all: its config holds an infinity, Python writes that as <code>Infinity</code>, and no browser accepts it as JSON. The daily canary had passed both for a week, because Python also reads it back.</p>
+  <ul>
+    <li><strong>One path can be read off the files.</strong> A table with a row per token of the vocabulary is where text goes in; the numbered layers that work at that table's width come next; a second table of the same shape is where the scores come out (<code>spine.py</code>, <code>Graph.path</code>). An image tower joins when its last step, or the one part between, ends at that width. Inside a layer the files still say nothing, and the map says so.</li>
+    <li><strong>Agreement or nothing.</strong> The layers must hold most of what is not vocabulary, the table must not sit in a box with other layers, and nothing else may fit as well. Checked against forty models whose structure is known, read as if it were not: Whisper, T5, BART, CLIP, SigLIP, MusicGen and the image generators get no path rather than a wrong one.</li>
+    <li><strong>The top level had lost its arrows.</strong> A map read off files has no root module, and the layout dropped every arrow whose parent it could not name.</li>
+    <li><strong>Packed weights count in full.</strong> DeepSeek-V4.1-Flash stores its experts as two FP4 values per byte beside one power of two per 32. Read as stored it had 508B parameters and wanted 263 GB at int4; it has 763B and wants 395. The microscaling format fixes the block at 32, so the scale table gives the real shape away.</li>
+    <li><strong>What is sent is JSON.</strong> Infinity and NaN travel as words, and the encoder refuses anything that slips through. The canary now parses like a browser and opens the map as well as its summary.</li>
+    <li><strong>Experts under a float32 config.</strong> The same model's trace stopped at its first experts, which are multiplied by an operation that takes bf16 only. The shapes are traced in bf16 and the declared precision is put back. Its layers do one job each (attention, a running summary, or experts), and the card no longer claims two.</li>
+  </ul>
+  <p class="accept">accepts when <b>every trending model that maps opens in a browser, one known only by its files reads from tokens to scores in one line, and no arrow is drawn that the known models contradict</b>.</p>
+</section>
+
 <footer>
-  modelmap · design doc v1.12 · M1–M25 shipped
+  modelmap · design doc v1.13 · M1–M26 shipped
 </footer>
 
 </div>

@@ -103,7 +103,8 @@ export function Canvas({
     const H = el?.offsetHeight ?? 0
     const strip = el?.querySelector<HTMLElement>('.mm-vrambar')
     const below = strip ? strip.offsetTop + strip.offsetHeight + 14 : 0
-    const above = clearOf(el)
+    const corner = el?.querySelector('.mm-partslist') && el.querySelector('.mm-minimap')
+    const above = corner ? corner.getBoundingClientRect().top - el!.getBoundingClientRect().top : clearOf(el)
     // a strip opened up to its planner leaves too little to frame anything in
     const room = below > 0 && H - below > 200
     void fitView({ padding: room || above < H ? { x: above < H ? 0.06 : pad, top: room ? `${below}px` : 0.06, bottom: above < H ? `${H - above + 14}px` : pad } : pad, duration })
@@ -392,7 +393,9 @@ export function Canvas({
       {(lens === 'vram' || (lens !== 'none' && primary && !embed)) && !(flowActive && flowEnabled) && <MapSettings embed={embed || !primary} />}
       {flowEnabled && <FlowBar script={script} api={api} />}
       {doc?.fidelity === 'weights' && (
-        <p className="mm-partslist">A parts list: the files say what this model is made of, not the order it runs in.</p>
+        <p className="mm-partslist">{doc.path?.length
+          ? 'The arrows are worked out from the names and sizes in the files. Where a box has none, and inside a layer, the order isn’t known.'
+          : 'A parts list: the files say what this model is made of, not the order it runs in.'}</p>
       )}
     </div>
   )

@@ -93,13 +93,13 @@ function dirFor(depth: number, portrait: boolean): 'RIGHT' | 'DOWN' {
  *  designs, a weights view's flat list of blocks) laid out in one line is a
  *  strip sixteen boxes long that drags the whole map down to thumbnail zoom.
  *  Past a handful, ELK folds the chain into rows that roughly match the
- *  canvas's shape. */
+ *  canvas's shape. Boxes without an arrow make rows of their own and do not
+ *  lengthen the chain. */
 const WRAP_AFTER = 7
-function wrapOpts(children: number, portrait: boolean): Record<string, string> {
+function wrapOpts(children: number, chained: number, portrait: boolean): Record<string, string> {
   if (children <= WRAP_AFTER) return {}
   return {
-    'elk.layered.wrapping.strategy': 'MULTI_EDGE',
-    'elk.layered.wrapping.additionalEdgeSpacing': '18',
+    ...(chained > 0 && chained <= WRAP_AFTER ? {} : { 'elk.layered.wrapping.strategy': 'MULTI_EDGE', 'elk.layered.wrapping.additionalEdgeSpacing': '18' }),
     'elk.aspectRatio': portrait ? '0.75' : '1.7',
   }
 }
@@ -158,8 +158,9 @@ export async function layoutGraph(
   const portrait = opts.portrait ?? false
   const edgesByParent = new Map<string, { src: string; dst: string; kind?: 'flow' | 'aux' }[]>()
   for (const e of doc.edges) {
-    const parent = index.byId.get(e.src)?.parent
-    if (parent == null) continue
+    const src = index.byId.get(e.src)
+    if (!src) continue
+    const parent = src.parent ?? '' // a map read off the files has no root node: its top level hangs from nothing
     const list = edgesByParent.get(parent) ?? []
     list.push(e)
     edgesByParent.set(parent, list)
@@ -173,6 +174,11 @@ export async function layoutGraph(
       targets: [e.dst],
     }))
 
+  const chained = (parentId: string) => new Set((edgesByParent.get(parentId) ?? []).flatMap((e) => [e.src, e.dst])).size
+  // a map read off the files: what is connected comes first, loose boxes after it
+  const linked = new Set(doc.path?.length ? doc.edges.flatMap((e) => [e.src, e.dst]) : [])
+  const first = (id: string): Record<string, string> => (linked.has(id) ? { 'elk.priority': '10' } : {})
+
   const build = (n: GNode): ElkShape => {
     const kids = expanded.has(n.id) ? index.children.get(n.id) ?? [] : []
     if (!kids.length) {
@@ -181,18 +187,20 @@ export async function layoutGraph(
         id: n.id,
         width: isClosedContainer ? CLOSED_W : NODE_W,
         height: isClosedContainer ? CLOSED_H : NODE_H,
+        layoutOptions: first(n.id),
       }
     }
     return {
       id: n.id,
       layoutOptions: {
         ...BASE_OPTS,
+        ...first(n.id),
         'elk.direction': dirFor(n.depth + 1, portrait),
         'elk.padding': '[top=46.0,left=16.0,bottom=16.0,right=16.0]',
         // the title bar has to fit too: a long name over one narrow child
         'elk.nodeSize.constraints': 'MINIMUM_SIZE',
         'elk.nodeSize.minimum': `(${titleWidth(leafName(n.id), index.repeatsByParent.has(n.id) || index.repeatByRep.has(n.id))}, 0)`,
-        ...wrapOpts(kids.length, portrait),
+        ...wrapOpts(kids.length, chained(n.id), portrait),
       },
       children: kids.map(build),
       edges: elkEdgesFor(n.id),
@@ -202,7 +210,7 @@ export async function layoutGraph(
   const topLevel = index.children.get('') ?? []
   const root: ElkShape = {
     id: '__root__',
-    layoutOptions: { ...BASE_OPTS, 'elk.direction': dirFor(0, portrait), ...wrapOpts(topLevel.length, portrait) },
+    layoutOptions: { ...BASE_OPTS, 'elk.direction': dirFor(0, portrait), ...wrapOpts(topLevel.length, chained(''), portrait) },
     children: topLevel.map(build),
     edges: elkEdgesFor(''),
   }

@@ -186,6 +186,7 @@ repository; for the MCP server write `--from "modelmap[mcp]@git+https://github.c
 - [x] M23 — a replay you can follow: time goes to what the model does, in the panel's words, with the map in sight
 - [x] M24 — whoever can build it: image and video generators as one map across `transformers` and `diffusers`, arrows that show what fed what
 - [x] M25 — nobody waits for a limit: search from the visitor's browser, one Hub API call per map at most (as a rule), messages that close
+- [x] M26 — a path without the code: models too new for any library read from tokens to scores when their files settle it, packed FP4 weights count in full, and every map is JSON a browser accepts
 - [x] Deployed on Google Cloud Run (free tier) at https://modelmap.cc; see DEPLOY.md
 
 ## Development
