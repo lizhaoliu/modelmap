@@ -113,14 +113,18 @@ def test_fp4_packed_beside_a_power_of_two_scale_counts_in_full():
         ("layers.0.ffn.experts.0.w1.weight", [64, 128], "i8"), ("layers.0.ffn.experts.0.w1.scale", [64, 8], "f8_e8m0"),  # really [64, 256]
         ("layers.0.attn.wo.weight", [64, 128], "f8_e4m3"), ("layers.0.attn.wo.scale", [2, 4], "f8_e8m0"),  # FP8, a scale per 32×32
         ("layers.0.int8.weight", [64, 128], "i8"), ("layers.0.int8.scale", [64, 4], "f8_e8m0"),  # MXINT8: a value a byte
+        ("layers.0.experts.0.w1.weight", [64, 128], "u8"), ("layers.0.experts.0.w1.weight_scale", [64, 8], "u8"),  # mistral: bytes for scales, too
+        ("layers.0.other.weight", [64, 128], "u8"), ("layers.0.other.weight_scale", [64, 4], "u8"),  # bytes that do not add up: as stored
         ("layers.0.plain.weight", [64, 128], "i8"), ("layers.0.plain.scale", [64, 8], "f32"),  # some other scheme: as stored
     ])
     by = {n.id: n for n in g.nodes}
     packed = by["layers.0.ffn.experts.0.w1"]
     assert (packed.dtype, packed.weight_shapes, packed.params) == ("mxfp4", {"weight": [64, 256]}, 64 * 256)
     assert by["layers.0.attn.wo"].params == by["layers.0.int8"].params == 64 * 128 and by["layers.0.int8"].dtype == "i8"
+    assert by["layers.0.experts.0.w1"].params == 64 * 256 and by["layers.0.experts.0.w1"].dtype == "mxfp4"
+    assert by["layers.0.other"].params == 64 * 128 + 64 * 4
     assert by["layers.0.plain"].params == 64 * 128 + 64 * 8
-    assert any("FP4-packed" in n and n.startswith("1 weight") for n in g.notes)
+    assert any("FP4-packed" in n and n.startswith("2 weight") for n in g.notes)
 
 
 # --------------------------------------------------------------- readable by a browser

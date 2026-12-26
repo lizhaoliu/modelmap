@@ -309,24 +309,28 @@ def _unpack_mx(tensors: list[TensorTriple], notes: list[str]) -> list[TensorTrip
     """Microscaling exports (DeepSeek-V4.1) put a `scale` table of F8_E8M0
     beside each quantized `weight`: one power of two per 32 values. E8M0 can
     hold nothing else, so those tables are never parameters. FP4 weights have
-    no dtype of their own in safetensors and come as I8, two values a byte:
+    no dtype of their own in safetensors and come as bytes, two values in each:
     the scale table gives the real length away. Read as stored,
     DeepSeek-V4.1-Flash (763B) counts 508B."""
     by_name = {name: (shape, dtype) for name, shape, dtype in tensors}
-    out: list[TensorTriple] = []
-    packed = tables = 0
-    for name, shape, dtype in tensors:
-        owner = name.removesuffix("scale") + "weight" if name.endswith(".scale") else name.removesuffix("_scale")
-        if dtype == "f8_e8m0" and owner != name and owner in by_name:
-            tables += _numel(shape)
+
+    def scale_of(name: str) -> str | None:
+        return next((k for k in (name.removesuffix("weight") + "scale", name + "_scale") if k != name and k in by_name), None)
+
+    real: dict[str, list[int]] = {}
+    side: set[str] = set()
+    for name, (shape, dtype) in by_name.items():
+        scale = scale_of(name)
+        if scale is None or not shape:
             continue
-        side = next((by_name[k] for k in (name.removesuffix("weight") + "scale", name + "_scale") if k in by_name), None)
-        if side and side[1] == "f8_e8m0" and dtype in ("i8", "u8") and shape and (
-            side[0][:-1] == shape[:-1] and side[0][-1] * _MX_BLOCK == shape[-1] * 2
-        ):
-            packed += 1
-            shape, dtype = [*shape[:-1], shape[-1] * 2], "mxfp4"
-        out.append((name, shape, dtype))
+        s, kind = by_name[scale]
+        # mistral keeps the scales as plain bytes: there the shapes alone have to say it
+        if dtype in ("i8", "u8") and kind in ("f8_e8m0", "u8") and s[:-1] == shape[:-1] and s[-1] * _MX_BLOCK == shape[-1] * 2:
+            real[name] = [*shape[:-1], shape[-1] * 2]
+        if kind == "f8_e8m0" or name in real:
+            side.add(scale)
+    packed, tables = len(real), sum(_numel(by_name[n][0]) for n in side)
+    out = [(n, real.get(n, shape), "mxfp4" if n in real else dtype) for n, shape, dtype in tensors if n not in side]
     if packed:
         notes.append(
             f"{packed} weight tensors are FP4-packed (two 4-bit values per stored byte): shapes and "
