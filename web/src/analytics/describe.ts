@@ -80,6 +80,12 @@ function what(node: GNode, whole: GraphDoc, index: GraphIndex): string | null {
   const K = num(c, 'num_experts_per_tok', 'moe_top_k', 'num_experts_per_token')
 
   if (id === '') return 'The whole model.'
+  if (whole.path?.length) { // no code: the main path was read off the files
+    const rows = whole.path[0] === id || kind === 'head' ? table : undefined
+    if (rows && id === whole.path[0]) return `Turns each token into ${fmtInt(rows[1])} numbers by looking up its row in a table of ${fmtInt(rows[0])}.`
+    if (rows && id === whole.path.at(-1)) return `Turns the final numbers into a score for each of the ${fmtInt(rows[0])} tokens the model knows.`
+    if (id === whole.path[1]) return stack(id)
+  }
   if (/dropout/i.test(cls) || /dropout$/.test(leaf)) return 'Does nothing when the model runs; it only matters in training.'
   if (/Loss$/.test(cls)) return 'Measures how wrong the model is. Used in training only.'
   if (/rotary/i.test(cls) || /^rotary/.test(leaf)) return `Works out where each ${one} stands, in a form attention can use to tell near from far.`
@@ -171,9 +177,13 @@ function what(node: GNode, whole: GraphDoc, index: GraphIndex): string | null {
     if (attn || summary) {
       const first = attn ? `first ${looks} (attention)` : 'is first added to a running summary of the text so far'
       const cross = has(node, (n) => /cross_?attention|EncDecAttention|encoder_attn/i.test(`${leafOf(n.id)} ${n.cls}`)) ? ', then at what the encoder read' : ''
+      // NemotronH: a layer whose only other part is a norm does nothing else
+      if (kids.every((k) => k.kind === 'norm' || k.kind === 'attention' || isLinearAttn(k)))
+        return attn ? `One layer, with one job: each ${one} ${looks} (attention).` : `One layer, with one job: it adds each ${one} to a running summary of the text so far.`
       const then = has(node, (n) => n.kind === 'moe') ? 'is sent to a few experts' : 'is worked on by itself (MLP)'
       return `One layer. Each ${one} ${first}${cross}, then ${then}.`
     }
+    if (kids.some((k) => k.kind === 'moe')) return `One layer, with one job: each ${one} is sent to a few experts.`
   }
   if (index.repeatsByParent.has(id)) {
     if (leaf === 'experts') return 'The experts: small MLPs. Each token goes through only a few of them.'

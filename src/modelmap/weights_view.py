@@ -1,7 +1,7 @@
 """Fallback ladder, rung 3 (design doc §05): a structural tree from
 safetensors headers alone — tensor names, shapes, and dtypes via HTTP range
 reads (or local files, or a GGUF tensor table). Explore-only: no classes,
-no trace."""
+no trace; the main path only when names and shapes settle it (spine.py)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from typing import Iterable
 
 from huggingface_hub import get_safetensors_metadata, parse_safetensors_file_metadata
 
-from modelmap import collapse
+from modelmap import collapse, spine
 from modelmap.hubio import is_auth_error, repo_files, repo_info, with_retries
 from modelmap.schema import SCHEMA_VERSION, Edge, Graph, Node
 
@@ -178,7 +178,7 @@ def weights_graph(
             (tname, list(info.shape), str(info.dtype).lower())
             for tname, info in _collect_tensors(model_id, revision, token, notes).items()
         ]
-    tensors = _unpack_nvfp4(list(tensors), notes)
+    tensors = _unpack_mx(_unpack_nvfp4(list(tensors), notes), notes)
 
     # "model.layers.0.self_attn.q_proj.weight" → module "…q_proj", tensor "weight"
     mod_weights: dict[str, dict[str, list[int]]] = defaultdict(dict)
@@ -229,12 +229,16 @@ def weights_graph(
     # A tensor table says what there is, never what runs after what: siblings
     # come sorted by name, and an arrow from to_k to to_out would be made up.
     # Only the layers of a stack carry their order in their numbers (experts
-    # are numbered too, but they stand side by side).
+    # are numbered too, but they stand side by side), and the main path when
+    # names and shapes settle it (spine.py).
+    path, edges = spine.find(mod_weights)
+    for n in nodes:
+        if path and n.id == path[-1] and len(mod_weights.get(n.id, {}).get("weight", ())) == 2:
+            n.kind = "head"
     kids: dict[str, list[Node]] = defaultdict(list)
     for n in nodes:
         if n.parent in {r.parent for r in repeats} and "expert" not in n.parent.rsplit(".", 1)[-1]:
             kids[n.parent].append(n)
-    edges = []
     for ks in kids.values():
         ks.sort(key=lambda n: n.order)
         edges.extend(Edge(src=a.id, dst=b.id) for a, b in zip(ks, ks[1:]))
@@ -252,6 +256,7 @@ def weights_graph(
         edges=edges,
         trace=[],
         notes=notes,
+        path=path,
         **extra,
     )
 
@@ -294,6 +299,41 @@ def _unpack_nvfp4(tensors: list[TensorTriple], notes: list[str]) -> list[TensorT
         f"parameter counts shown are the unpacked ones; their scale tables ({_fmt_count(tables)} values) "
         "are part of the format, not parameters"
     )
+    return out
+
+
+_MX_BLOCK = 32  # values per scale in the OCP microscaling (MX) formats
+
+
+def _unpack_mx(tensors: list[TensorTriple], notes: list[str]) -> list[TensorTriple]:
+    """Microscaling exports (DeepSeek-V4.1) put a `scale` table of F8_E8M0
+    beside each quantized `weight`: one power of two per 32 values. E8M0 can
+    hold nothing else, so those tables are never parameters. FP4 weights have
+    no dtype of their own in safetensors and come as I8, two values a byte:
+    the scale table gives the real length away. Read as stored,
+    DeepSeek-V4.1-Flash (763B) counts 508B."""
+    by_name = {name: (shape, dtype) for name, shape, dtype in tensors}
+    out: list[TensorTriple] = []
+    packed = tables = 0
+    for name, shape, dtype in tensors:
+        owner = name.removesuffix("scale") + "weight" if name.endswith(".scale") else name.removesuffix("_scale")
+        if dtype == "f8_e8m0" and owner != name and owner in by_name:
+            tables += _numel(shape)
+            continue
+        side = next((by_name[k] for k in (name.removesuffix("weight") + "scale", name + "_scale") if k in by_name), None)
+        if side and side[1] == "f8_e8m0" and dtype in ("i8", "u8") and shape and (
+            side[0][:-1] == shape[:-1] and side[0][-1] * _MX_BLOCK == shape[-1] * 2
+        ):
+            packed += 1
+            shape, dtype = [*shape[:-1], shape[-1] * 2], "mxfp4"
+        out.append((name, shape, dtype))
+    if packed:
+        notes.append(
+            f"{packed} weight tensors are FP4-packed (two 4-bit values per stored byte): shapes and "
+            f"parameter counts shown are the unpacked ones"
+        )
+    if tables:
+        notes.append(f"the scale tables of the quantized weights ({_fmt_count(tables)} values) are part of the format, not parameters")
     return out
 
 

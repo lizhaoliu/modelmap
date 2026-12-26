@@ -143,6 +143,8 @@ def run_trace(model, config, seq_len: int = DEFAULT_SEQ_LEN) -> Traced:
     else:
         inputs, notes, builder = build_dummy_inputs(model, config, seq_len)
         ways = [lambda: model(**inputs)]
+        if {p.dtype for p in model.parameters()} == {torch.float32}:
+            ways.append(lambda: _in_half(model, inputs))
     best, fault = Recorder(), None
     for run in ways:
         rec = Recorder()
@@ -178,6 +180,17 @@ def run_trace(model, config, seq_len: int = DEFAULT_SEQ_LEN) -> Traced:
             for i, s in enumerate(steps):
                 s.step = i
     return Traced(steps, "full" if fault is None else "structural", notes, links)
+
+
+def _in_half(model, inputs) -> None:
+    """The same forward in bf16, put back afterwards: transformers multiplies
+    all experts at once with an op that takes nothing else, and some configs
+    (NemotronH) declare float32. The shapes are the same either way."""
+    model.to(torch.bfloat16)
+    try:
+        model(**{k: v.to(torch.bfloat16) if isinstance(v, torch.Tensor) and v.is_floating_point() else v for k, v in inputs.items()})
+    finally:
+        model.to(torch.float32)
 
 
 _FIRST_LAYER = re.compile(r"(^|\.)(layers|h|blocks?)\.0(\.|$)")

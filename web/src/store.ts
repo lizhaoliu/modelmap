@@ -60,11 +60,17 @@ export function defaultExpanded(index: GraphIndex, doc: GraphDoc, openBlock = fa
     if (block) for (const id of [block.stack, block.representative]) out.add(id)
     return out
   }
+  if (doc.path?.length) {
+    // only the names are known: the main path in one line, and no box opened
+    // that is not on the way to it
+    for (const id of doc.path) for (let p = index.byId.get(id)?.parent; p; p = index.byId.get(p)?.parent) out.add(p)
+  }
   const isVLM = doc.config.vision_config != null
   for (const [id, kids] of index.children.entries()) {
     if (id === null || !kids.length) continue
     const node = index.byId.get(id)
     if (!node) continue
+    if (doc.path?.length) continue
     if (node.depth <= 1) out.add(id)
     else if (isVLM && node.depth === 2 && !index.repeatsByParent.has(id) && kids.length >= 2) out.add(id)
   }

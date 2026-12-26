@@ -107,13 +107,14 @@ def get(model_id: str, revision: str) -> dict[str, Any] | None:
     if raw is None:
         return None
     try:
-        return json.loads(gzip.decompress(raw))
+        # entries written before 0.8.2 may hold a bare Infinity (schema.finite)
+        return json.loads(gzip.decompress(raw), parse_constant=str)
     except (OSError, json.JSONDecodeError):
         return None
 
 
 def encode(doc: dict[str, Any]) -> bytes:
-    return gzip.compress(json.dumps(doc, separators=(",", ":")).encode("utf-8"), mtime=0)
+    return gzip.compress(json.dumps(doc, separators=(",", ":"), allow_nan=False).encode("utf-8"), mtime=0)
 
 
 @functools.lru_cache(maxsize=1)

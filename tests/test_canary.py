@@ -100,6 +100,8 @@ def _run(monkeypatch, tmp_path, answers: dict, argv: list[str]) -> tuple[int, di
             return 200, [{"id": m} for m in answers]
         if url.endswith("/api/health"):
             return 200, {"ok": True, "extractor": {"modelmap": "9.9.9", "transformers": "5.26.0"}}
+        if "/api/graph/" in url:
+            return 200, {"nodes": [{"id": "model"}]}
         mid = url.split("/api/summary/", 1)[1]
         from urllib.parse import unquote
 
@@ -153,3 +155,14 @@ def test_hub_throttling_is_waited_out_once_and_never_fails_the_run(monkeypatch, 
     assert code == 0
     assert report["counts"] == {"full": 1, "hub-limited": 1}
     assert report["coverage"] == 1.0
+
+
+def test_a_map_only_python_can_read_is_a_failure(monkeypatch):
+    """A bare Infinity: the summary said "structural", every browser refused the map."""
+    with pytest.raises(ValueError):
+        canary.parse('{"time_step_limit":[0.0,Infinity]}')
+    answers = {"summary": (200, {"fidelity": "structural", "params_total": 31.6e9, "notes": []}), "graph": (0, None)}
+    monkeypatch.setattr(canary, "_get", lambda url, **k: answers["graph" if "/api/graph/" in url else "summary"])
+    assert canary.probe("https://x", "nvidia/N")[0] == "FAIL"
+    answers["graph"] = (200, {"nodes": [{"id": "model"}]})
+    assert canary.probe("https://x", "nvidia/N")[0] == "structural"

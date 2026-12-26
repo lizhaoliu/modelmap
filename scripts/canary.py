@@ -39,10 +39,20 @@ import urllib.request
 UA = {"User-Agent": "modelmap-canary"}
 
 
+def _refuse(word: str):
+    raise ValueError(f"{word} is not JSON")
+
+
+def parse(text: str) -> dict | list:
+    """As strictly as a browser: Python alone reads a bare Infinity, which is
+    how a map no visitor could open passed for "structural" for a week."""
+    return json.loads(text, parse_constant=_refuse)
+
+
 def _get(url: str, timeout: float = 240.0) -> tuple[int, dict | list | None]:
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
-            return r.status, json.loads(r.read().decode())
+            return r.status, parse(r.read().decode())
     except urllib.error.HTTPError as e:
         try:
             return e.code, json.loads(e.read().decode())
@@ -117,6 +127,10 @@ def probe(base: str, mid: str) -> tuple[str, str, str]:
         detail = (body or {}).get("detail", "") if isinstance(body, dict) else ""
         if st == 200 and isinstance(body, dict):
             fid = body.get("fidelity", "?")
+            # the summary is not what the page draws: open the map itself, too
+            st, doc = _get(f"{base}/api/graph/{urllib.parse.quote(mid)}")
+            if not (isinstance(doc, dict) and doc.get("nodes")):
+                return "FAIL", f"the summary answers, the map does not open (HTTP {st})", ""
             n = body.get("params_total")
             p = f"{n / 1e9:.1f}B" if isinstance(n, (int, float)) and n else "?"
             return fid, f"{p} params", explain(body.get("notes") or []) if fid != "full" else ""
