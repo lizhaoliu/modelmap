@@ -11,6 +11,7 @@ export interface State {
   loading: string | null // model id being loaded
   error: string | null
   errorModel: string | null // id whose load failed, for the retry button
+  clearError: (o?: { keepUrl?: boolean }) => void
   expanded: Set<string>
   selected: string | null
   /** container just opened — the canvas frames it once, then clears this */
@@ -198,6 +199,14 @@ export function createGraphStore(opts: StoreOptions): GraphStore {
   loading: null,
   error: null,
   errorModel: null,
+  clearError(o) {
+    const { errorModel, doc, fileDoc } = get()
+    set({ error: null, errorModel: null })
+    // a link that failed leaves its address behind: name what is on screen now
+    if (opts.syncUrl && !o?.keepUrl && errorModel && location.pathname === `/m/${errorModel}`) {
+      history.replaceState({}, '', doc && !fileDoc ? `/m/${doc.model_id}` : '/')
+    }
+  },
   expanded: new Set(),
   selected: null,
   lastExpanded: null,

@@ -9,6 +9,7 @@ import { fmtParams, leafName } from '../fmt'
 import { StoreContext, type GraphStore } from '../store'
 import type { GraphDoc, GraphIndex } from '../types'
 import { Canvas, LinkGroup } from './Canvas'
+import { ErrorNote } from './ErrorNote'
 import { Sheet } from './Sheet'
 import { Shape } from './Shape'
 
@@ -199,7 +200,14 @@ export function CompareView({ idA, idB }: { idA: string; idB: string }) {
     ? (selA != null ? alignment.byA.get(selA) : selB != null ? alignment.byB.get(selB) : null) ?? null
     : null
 
-  if (error) return <div className="mm-error" role="alert"><strong>Could not compare.</strong><p>{error}</p></div>
+  if (error) {
+    const leave = () => { history.pushState({}, '', '/'); window.dispatchEvent(new Event('mm:navigate')) }
+    return (
+      <ErrorNote title="Could not compare." text={error} onClose={leave}>
+        <button className="mm-btn mm-error-retry" onClick={() => void load(idA, idB)}>try again</button>
+      </ErrorNote>
+    )
+  }
   if (loading || !docA || !indexA || !docB || !indexB || !alignment) {
     return <div className="mm-overlay"><div className="mm-loader"><span className="mm-pulse-dot" /><div><div className="mm-loader-model">{idA} vs {idB}</div><div className="mm-loader-stage">loading both graphs and aligning…</div></div></div></div>
   }
